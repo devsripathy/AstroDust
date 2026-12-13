@@ -10,6 +10,7 @@ from astrodust_spec.matching.compare import (
     MatcherBenchmarkRow,
     compare_matchers,
     format_comparison_table,
+    generate_synthetic_stress_library,
 )
 from astrodust_spec.matching.dtw import SakoeChibaDTWMatcher, sakoe_chiba_dtw
 from astrodust_spec.matching.mixture import MixtureFitResult, MixtureMatcher, solve_l1_nnls
@@ -34,6 +35,7 @@ __all__ = [
     "compare_matchers",
     "extract_band_overlap",
     "format_comparison_table",
+    "generate_synthetic_stress_library",
     "sakoe_chiba_dtw",
     "solve_l1_nnls",
 ]
