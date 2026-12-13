@@ -145,8 +145,8 @@ class MatchResult:
     matched_bands: tuple[float, ...] = ()
     unmatched_reference_bands: tuple[float, ...] = ()
     unmatched_observed_bands: tuple[float, ...] = ()
-    p_value: float = 1.0
-    q_value: float = 1.0
+    p_value: float | None = None
+    q_value: float | None = None
     fg_consistency: float | None = None
     experimental: bool = False
     details: dict[str, Any] = field(default_factory=dict)

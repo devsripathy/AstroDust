@@ -402,6 +402,8 @@ class DenoiseStep:
                 "enabled": True,
                 "configured_method": self.method,
                 "chosen_method": chosen,
+                "savgol_window": self.savgol_window if chosen == "savgol" else None,
+                "savgol_polyorder": self.savgol_polyorder if chosen == "savgol" else None,
                 "benchmark": bench_summary,
             }
         )
