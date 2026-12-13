@@ -119,11 +119,14 @@ class MixtureMatcher:
         cond_num = float(np.linalg.cond(design))
         weights_unit = solve_l1_nnls(design, y_unit, l1_alpha=self.l1_alpha)
 
-        # Express weights relative to unnormalized spectra or unit-norm fractional weights
+        # Express fractional weights for multi-reference libraries; for M==1 use raw projection
         total_w = float(np.sum(weights_unit))
-        norm_weights = (
-            weights_unit / total_w if total_w > 0 else np.zeros_like(weights_unit)
-        )
+        if design.shape[1] == 1:
+            norm_weights = weights_unit.copy()
+        else:
+            norm_weights = (
+                weights_unit / total_w if total_w > 0 else np.zeros_like(weights_unit)
+            )
 
         y_hat_unit = design @ weights_unit
         resid_unit = y_unit - y_hat_unit
