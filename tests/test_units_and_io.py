@@ -87,12 +87,13 @@ def test_unit_round_trips_and_flux_conservation_nonuniform_grid(seed: int) -> No
     # Integrated flux conservation across non-uniform wavelength <-> wavenumber <-> frequency grids
     int_lam = integrate_spectrum(spec_lam)
     int_wn = integrate_spectrum(spec_wn)
-    assert int_wn == pytest.approx(int_lam, rel=5e-4)
+    assert int_wn == pytest.approx(int_lam, rel=2e-5)
 
-    # Compare F_nu integrated over frequency (Hz) with F_lambda integrated over um
+    # Compare F_nu integrated over Hz with F_wavenumber (linear scaling: machine precision)
     spec_hz = convert_spectrum_units(spec_jy, "Hz", "W / (m2 * Hz)")
     int_hz = integrate_spectrum(spec_hz)
-    assert int_hz == pytest.approx(int_lam, rel=5e-4)
+    assert int_hz == pytest.approx(int_wn, rel=1e-12)
+    assert int_hz == pytest.approx(int_lam, rel=2e-5)
 
 
 def test_surface_brightness_jacobian_and_absorbance_no_jacobian() -> None:
@@ -197,6 +198,28 @@ def test_load_csv_valid_and_malformed(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_csv(tmp_path / "missing.csv")
 
+    # Non-monotonic, duplicate x, and NaN axis errors
+    non_mono = tmp_path / "non_mono.csv"
+    non_mono.write_text("x,y\n3.0,1.0\n5.0,2.0\n4.0,1.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="strictly monotonic"):
+        load_csv(non_mono)
+
+    dup_x = tmp_path / "dup_x.csv"
+    dup_x.write_text("x,y\n3.0,1.0\n3.0,2.0\n4.0,1.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="strictly monotonic"):
+        load_csv(dup_x)
+
+    nan_x = tmp_path / "nan_x.csv"
+    nan_x.write_text("x,y\n3.0,1.0\nnan,2.0\n4.0,1.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="NaN or Inf"):
+        load_csv(nan_x)
+
+    # TSV with delimiter and named columns
+    with pytest.raises(ValueError, match="out of range"):
+        load_csv(tsv, axis_col=9)
+    with pytest.raises(ValueError, match="no header row"):
+        load_csv(tsv, axis_col="x")
+
 
 def test_load_fits_bintable_and_wcs_1d_and_errors(tmp_path: Path) -> None:
     # BinTableHDU fixture
@@ -248,6 +271,43 @@ def test_load_fits_bintable_and_wcs_1d_and_errors(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="malformed FITS"):
         load_fits(not_fits)
 
+    # Truncated FITS file
+    trunc_fits = tmp_path / "truncated.fits"
+    trunc_fits.write_bytes(tbl_path.read_bytes()[:400])
+    with pytest.raises(ValueError, match="malformed FITS"):
+        load_fits(trunc_fits)
+
+    # Missing FITS file
+    with pytest.raises(FileNotFoundError):
+        load_fits(tmp_path / "missing.fits")
+
+    # Missing recognizable columns in FITS table
+    bad_cols_fits = tmp_path / "bad_cols.fits"
+    fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name="FOO", format="D", array=np.array([1.0, 2.0])),
+            fits.Column(name="BAR", format="D", array=np.array([3.0, 4.0])),
+        ]
+    ).writeto(bad_cols_fits)
+    with pytest.raises(ValueError, match="recognizable axis/flux"):
+        load_fits(bad_cols_fits)
+    with pytest.raises(ValueError, match="missing in"):
+        load_fits(bad_cols_fits, axis_col="NOPE", flux_col="BAR")
+
+    # Zero CDELT1 and 2D primary HDU error
+    zero_cdelt = tmp_path / "zero_cdelt.fits"
+    h_zero = fits.PrimaryHDU(data=np.array([1.0, 2.0]))
+    h_zero.header["CRVAL1"] = 5.0
+    h_zero.header["CDELT1"] = 0.0
+    h_zero.writeto(zero_cdelt)
+    with pytest.raises(ValueError, match="CDELT1"):
+        load_fits(zero_cdelt)
+
+    no_1d = tmp_path / "image_2d.fits"
+    fits.PrimaryHDU(data=np.ones((2, 2))).writeto(no_1d)
+    with pytest.raises(ValueError, match="No spectral table HDU"):
+        load_fits(no_1d)
+
 
 def test_load_jcamp_formats_and_errors(tmp_path: Path) -> None:
     s_affn = load_spectrum(FIXTURES / "sample_affn.jdx")
@@ -283,11 +343,43 @@ def test_load_jcamp_formats_and_errors(tmp_path: Path) -> None:
     s_neg = load_jcamp(neg_jdx)
     assert s_neg.flux.tolist() == pytest.approx([10.0, -5.0, -5.0])
 
-    # Missing XYDATA
+    # Missing XYDATA / empty JCAMP
     no_data_jdx = tmp_path / "empty.jdx"
     no_data_jdx.write_text("##TITLE=Empty\n##END=\n", encoding="utf-8")
     with pytest.raises(ValueError, match="no XYDATA or XYPOINTS"):
         load_jcamp(no_data_jdx)
+
+    empty_file_jdx = tmp_path / "blank.jdx"
+    empty_file_jdx.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="no XYDATA or XYPOINTS"):
+        load_jcamp(empty_file_jdx)
+
+    # Malformed JCAMP header without '='
+    bad_hdr_jdx = tmp_path / "bad_hdr.jdx"
+    bad_hdr_jdx.write_text("##TITLE_NO_EQUALS\n##END=\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed JCAMP-DX header"):
+        load_jcamp(bad_hdr_jdx)
+
+    # Malformed XYPOINTS without comma
+    bad_xyp_jdx = tmp_path / "bad_xyp.jdx"
+    bad_xyp_jdx.write_text("##XYPOINTS=(XY..XY)\n1000.0 0.5\n##END=\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected X,Y pair"):
+        load_jcamp(bad_xyp_jdx)
+
+    # Malformed XYDATA single token or invalid compression character
+    bad_xydata_jdx = tmp_path / "bad_xydata.jdx"
+    bad_xydata_jdx.write_text("##XYDATA=(X++(Y..Y))\n1000.0\n##END=\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed JCAMP-DX XYDATA"):
+        load_jcamp(bad_xydata_jdx)
+
+    bad_char_jdx = tmp_path / "bad_char.jdx"
+    bad_char_jdx.write_text("##XYDATA=(X++(Y..Y))\n1000.0 A0?5\n##END=\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid JCAMP-DX character"):
+        load_jcamp(bad_char_jdx)
+
+    # Missing file
+    with pytest.raises(FileNotFoundError):
+        load_jcamp(tmp_path / "missing.jdx")
 
     # Unsupported extension
     unknown = tmp_path / "spec.xyz"
@@ -326,6 +418,32 @@ def test_content_cache_and_tamper_detection(tmp_path: Path) -> None:
     blob_path.write_bytes(b"corrupted bytes")
     with pytest.raises(ValueError, match="integrity check failed"):
         cache.get_bytes("test:ds1")
+
+    # Missing blob file -> FileNotFoundError
+    blob_path.unlink()
+    with pytest.raises(FileNotFoundError, match="Cached blob missing"):
+        cache.get_bytes("test:ds1")
+
+    # Mismatched sha256 on put_bytes -> ValueError
+    bad_prov = ProvenanceRecord(
+        source_name="TestSource",
+        dataset_id="ds2",
+        url="https://example.org/ds2.csv",
+        license="CC0",
+        citation="Test 2026",
+        downloaded_utc="2026-12-13T00:00:00+00:00",
+        sha256="0" * 64,
+        origin="real",
+    )
+    with pytest.raises(ValueError, match="does not match payload digest"):
+        cache.put_bytes("test:ds2", payload, bad_prov)
+
+    # Corrupt registry.json -> ValueError
+    bad_cache_dir = tmp_path / "bad_cache"
+    bad_cache_dir.mkdir()
+    (bad_cache_dir / "registry.json").write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Corrupt provenance registry"):
+        ContentCache(bad_cache_dir)
 
 
 class _MockTransport:

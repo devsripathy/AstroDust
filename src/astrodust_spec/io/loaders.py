@@ -264,7 +264,7 @@ def load_fits(
                     if flux_unit is not None
                     else str(hdr.get("BUNIT", "W / (m2 * um)")).strip()
                 )
-    except OSError as exc:
+    except (OSError, EOFError, fits.VerifyError) as exc:
         raise ValueError(f"Failed to read malformed FITS file {file_path}: {exc}") from exc
 
     return Spectrum(

@@ -49,6 +49,8 @@ and converting between $F_\nu$ (e.g., $\text{Jy} = 10^{-26}\,\text{W}\,\text{m}^
 
 In contrast, **dimensionless absorbance / optical depth** (`spectral_kind == "absorbance"`) and **dimensionless transmission** are point-wise intensive quantities ($\tau(\lambda) = \tau(\tilde{\nu})$); axis re-indexing reverses axis order without multiplying by a Jacobian. Failing to distinguish flux density from absorbance introduces $O(\lambda^2)$ distortion across $3\text{--}20\ \mu\text{m}$ (a factor of $\sim 44\times$ tilt between $3\ \mu\text{m}$ and $20\ \mu\text{m}$).
 
+**Discrete quadrature note:** Continuous flux conservation $\int F_\lambda\,d\lambda \equiv \int F_{\tilde{\nu}}\,d\tilde{\nu} \equiv \int F_\nu\,d\nu$ holds analytically. When comparing discrete trapezoidal integrals (`np.trapezoid`) across $\lambda \leftrightarrow \tilde{\nu} = 10^4/\lambda$, the nonlinear reciprocal coordinate mapping induces a second-order quadrature discrepancy $O((\Delta\lambda/\lambda)^2)$ (measured at $\sim 2\times 10^{-4}$ for $N=600$ points, $\sim 2\times 10^{-6}$ for $N=2400$, and $\sim 5\times 10^{-8}$ for $N=9600$), whereas the linear mapping $\tilde{\nu} \leftrightarrow \nu = c\tilde{\nu}$ agrees to machine precision ($\sim 10^{-15}$).
+
 ### 2.2 Conservative Flux-Preserving Resampling
 
 Naive spline or linear interpolation does not conserve integrated band flux when rebinning between unequal or coarser grids (e.g., laboratory $0.5\ \text{cm}^{-1}$ resolution to Spitzer/ISO grids). AstroDust-Spec uses exact piecewise-constant bin-overlap integration (analogous to `spectres`) over bin edges $[x_{j-1/2}, x_{j+1/2}]$:

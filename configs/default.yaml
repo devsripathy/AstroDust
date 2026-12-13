@@ -22,13 +22,13 @@ preprocess:
   baseline:
     enabled: true
     method: arpls
-    lam: 1.0e5
+    lam: 5.0e+6
     tol: 1.0e-6
     max_iter: 100
   denoise:
     enabled: true
     method: auto_benchmark   # chooses savgol vs wavelet by SNR-vs-distortion
-    savgol_window: 11
+    savgol_window: 7
     savgol_polyorder: 3
   normalize:
     enabled: true
