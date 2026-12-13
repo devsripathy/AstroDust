@@ -31,8 +31,10 @@ def empirical_p_value(
 ) -> float:
     """Compute Phipson-Smyth empirical one-sided p-value ``(1 + #{null >= obs}) / (1 + N)``.
 
-    Never returns ``p = 0``; the minimum achievable p-value for ``N`` null samples is
-    ``1 / (1 + N)`` (``1 / 2001 ~= 4.998e-4`` at default ``N = 2000``).
+    Important: An empirical p-value is a frequentist tail probability under the null
+    hypothesis H0 (unrelated/random spectral shape), **not** a posterior probability
+    of molecular identity. Never returns ``p = 0``; the minimum achievable p-value
+    for ``N`` null samples is ``1 / (1 + N)`` (``1 / 2001 ~= 4.998e-4`` at ``N = 2000``).
     """
     arr = np.asarray(null_scores, dtype=np.float64)
     if arr.size < 1:
@@ -237,7 +239,7 @@ def calibrate_match_results(
     results: Sequence[MatchResult],
     matcher: Matcher,
     *,
-    null_method: NullMethod = "block_shuffle",
+    null_method: NullMethod = "synthetic_peaks",
     n_null: int = 2000,
     fdr_method: FDRMethod = "by",
     fdr_alpha: float = 0.05,
@@ -248,9 +250,12 @@ def calibrate_match_results(
 ) -> list[MatchResult]:
     """Populate per-reference empirical p-values, BH/BY q-values, and FG prior diagnostics.
 
+    Note: Reported empirical p-values and FDR q-values are frequentist measures against
+    null model H0, **not** posterior probabilities that a candidate molecule is present.
     Always preserves pre-prior and post-prior p-values, q-values, and decisions in
-    ``MatchResult.details`` so researchers can inspect the effect of the physical prior.
-    ``fdr_method="by"`` (Benjamini-Yekutieli) is the conservative default because PAH
+    ``MatchResult.details``. ``null_method="synthetic_peaks"`` is the default because it
+    is the most conservative against peak-dense chance overlaps on borderline spectra,
+    and ``fdr_method="by"`` (Benjamini-Yekutieli) is the conservative default because PAH
     libraries contain correlated near-isomers; BH q-values are also reported.
     """
     if fdr_method not in ("by", "bh"):

@@ -57,8 +57,10 @@ matching:
   fg_prior_weight: 0.10
 
 calibration:
-  n_null: 500
+  n_null: 2000
+  default_null_method: synthetic_peaks
   null_methods: [block_shuffle, random_shift, synthetic_peaks]
+  fdr_method: by
   fdr_alpha: 0.05
 
 outputs:
