@@ -1,0 +1,32 @@
+# Robustness perturbation sweep configuration (AstroDust-Spec Step 7)
+# NOTE: Runs on the bundled library are synthetic sanity checks only, NOT real-world validation.
+
+runner:
+  n_seeds: 100
+  base_seed: 42
+  top_k: 3
+  breaking_point_threshold: 0.70
+  fdr_alpha: 0.05
+  n_null: 199
+  null_method: block_shuffle
+  n_workers: 4
+  executor_type: thread
+  n_bootstrap_ci: 300
+
+sweeps:
+  white_noise:
+    levels: [50.0, 20.0, 10.0, 5.0, 3.0, 1.5]
+  pink_noise:
+    levels: [50.0, 20.0, 10.0, 5.0, 3.0, 1.5]
+  resolution:
+    levels: [3000.0, 1000.0, 300.0, 100.0, 50.0]
+  wavelength_offset:
+    levels: [0.0, 0.05, 0.10, 0.20, 0.35, 0.50]
+  nonlinear_drift:
+    levels: [0.0, 0.05, 0.15, 0.30, 0.50]
+  baseline_drift:
+    levels: [0.0, 0.5, 1.5, 3.0, 6.0]
+  missing_windows:
+    levels: [0.0, 0.20, 0.40, 0.60, 0.80]
+  library_scaling:
+    levels: [6, 20, 50, 100]
