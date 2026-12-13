@@ -76,7 +76,6 @@ module = [
     "pandas.*",
     "scipy.*",
     "sklearn.*",
-    "matplotlib.*",
     "pywt.*",
     "emcee.*",
     "astroquery.*",
