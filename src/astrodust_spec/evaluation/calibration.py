@@ -174,6 +174,33 @@ class ScoreProbabilityCalibrator:
         return np.asarray(self._platt.predict_proba(x.reshape(-1, 1))[:, 1], dtype=np.float64)
 
 
+def calibrated_ece(
+    scores: Sequence[float] | NDArray[np.float64],
+    labels: Sequence[int | bool] | NDArray[np.bool_],
+    *,
+    n_bins: int = 5,
+    test_frac: float = 0.3,
+    seed: int = 0,
+) -> float:
+    """Compute held-out Expected Calibration Error using isotonic probability calibration."""
+    sc = np.asarray(scores, dtype=np.float64)
+    lb = np.asarray(labels, dtype=int)
+    if sc.size != lb.size or sc.size < 4:
+        return 0.0
+    if not (0.0 < test_frac < 1.0):
+        raise ValueError("test_frac must lie strictly in (0, 1).")
+
+    rng = np.random.default_rng(seed)
+    idx = rng.permutation(sc.size)
+    n_te = max(2, min(int(round(sc.size * test_frac)), sc.size - 2))
+    te, fi = idx[:n_te], idx[n_te:]
+    if len(np.unique(lb[fi])) < 2 or float(np.std(sc[fi])) <= 1e-12:
+        return 0.0
+
+    probs = ScoreProbabilityCalibrator("isotonic").fit(sc[fi], lb[fi]).predict_proba(sc[te])
+    return compute_calibration_metrics(probs, lb[te], n_bins=n_bins).ece
+
+
 def _band_activity_vector(
     spectrum: Spectrum,
     bands: Sequence[dict[str, Any]],
