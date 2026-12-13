@@ -8,14 +8,21 @@ from typing import Literal
 import numpy as np
 from lmfit import CompositeModel, Model
 from lmfit.model import ModelResult
-from lmfit.models import ConstantModel, GaussianModel, LorentzianModel, VoigtModel
+from lmfit.models import (
+    ConstantModel,
+    GaussianModel,
+    LorentzianModel,
+    SkewedVoigtModel,
+    SplitLorentzianModel,
+    VoigtModel,
+)
 from numpy.typing import NDArray
 from scipy.signal import find_peaks
 
 from astrodust_spec.peaks.detect import detect_peaks, estimate_local_noise_mad
 from astrodust_spec.types import FloatArray, Peak, Spectrum
 
-ProfileType = Literal["lorentzian", "gaussian", "voigt"]
+ProfileType = Literal["lorentzian", "gaussian", "voigt", "split_lorentzian", "skewed_voigt"]
 CriterionType = Literal["bic", "aic"]
 
 
@@ -52,6 +59,10 @@ def _make_component_model(profile: ProfileType, prefix: str) -> Model:
         return GaussianModel(prefix=prefix)
     if profile == "voigt":
         return VoigtModel(prefix=prefix)
+    if profile == "split_lorentzian":
+        return SplitLorentzianModel(prefix=prefix)
+    if profile == "skewed_voigt":
+        return SkewedVoigtModel(prefix=prefix)
     raise ValueError(f"Unsupported profile type: {profile!r}")
 
 
@@ -90,12 +101,22 @@ def _estimate_initial_sigma(
     else:
         fwhm_est = 4.0 * dx
 
-    if profile == "lorentzian":
+    if profile in ("lorentzian", "split_lorentzian"):
         return max(0.5 * fwhm_est, dx)
     if profile == "gaussian":
         return max(fwhm_est / 2.35482, dx)
-    # Voigt FWHM ~= 3.6013 * sigma when gamma == sigma
+    # Voigt / SkewedVoigt FWHM ~= 3.6013 * sigma when gamma == sigma
     return max(fwhm_est / 3.6013, dx)
+
+
+def _empirical_fwhm(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
+    if y.size < 2 or float(np.max(y)) <= 0.0:
+        return 0.0
+    half = 0.5 * float(np.max(y))
+    above = x[y >= half]
+    if above.size >= 2:
+        return float(above[-1] - above[0])
+    return float(abs(x[1] - x[0]))
 
 
 def _compute_ic(
@@ -125,6 +146,8 @@ def deconvolve_window(
     profile: ProfileType = "voigt",
     criterion: CriterionType = "bic",
     max_components: int = 4,
+    min_delta_bic: float = 10.0,
+    min_component_separation: float | None = None,
     include_constant_baseline: bool = False,
     initial_positions: list[float] | None = None,
     local_noise: NDArray[np.float64] | None = None,
@@ -223,10 +246,14 @@ def deconvolve_window(
             params[f"{pref}center"].set(value=c_val, min=x_min, max=x_max)
             params[f"{pref}sigma"].set(value=sig_init, min=0.25 * dx, max=0.8 * span)
             params[f"{pref}amplitude"].set(value=amp_init, min=0.0, max=amp_max)
-            if profile == "voigt":
+            if profile == "split_lorentzian":
+                params[f"{pref}sigma_r"].set(value=sig_init, min=0.25 * dx, max=0.8 * span)
+            elif profile in ("voigt", "skewed_voigt"):
                 params[f"{pref}gamma"].set(
                     value=sig_init * 0.5, min=0.1 * dx, max=0.8 * span, vary=True
                 )
+                if profile == "skewed_voigt":
+                    params[f"{pref}skew"].set(value=0.2, min=-10.0, max=10.0, vary=True)
 
         if include_constant_baseline:
             params["base_c"].set(value=float(np.percentile(y, 10)))
@@ -247,7 +274,31 @@ def deconvolve_window(
         prev_centers = [float(fit_res.params[f"p{j}_center"].value) for j in range(k)]
 
     ic_map = bic_map if criterion == "bic" else aic_map
-    best_k = min(ic_map, key=lambda k_val: ic_map[k_val])
+
+    # Determine minimum physical component separation from K=1 fit width if not overridden
+    fit1 = fitted_models[1]
+    if "p0_fwhm" in fit1.params:
+        k1_fwhm = float(fit1.params["p0_fwhm"].value)
+    else:
+        comp1_y = np.asarray(fit1.eval_components(x=x).get("p0_", fit1.best_fit), dtype=np.float64)
+        k1_fwhm = _empirical_fwhm(x, comp1_y)
+    eff_min_sep = (
+        float(min_component_separation)
+        if min_component_separation is not None
+        else max(3.0 * dx, 0.45 * k1_fwhm)
+    )
+
+    best_k = 1
+    delta_req = float(min_delta_bic) if criterion == "bic" else 0.0
+    for k_cand in range(2, k_cap + 1):
+        cand_fit = fitted_models[k_cand]
+        centers = sorted(float(cand_fit.params[f"p{j}_center"].value) for j in range(k_cand))
+        min_pair_sep = min(centers[idx + 1] - centers[idx] for idx in range(len(centers) - 1))
+        if min_pair_sep < eff_min_sep:
+            continue
+        if ic_map[k_cand] <= ic_map[best_k] - delta_req:
+            best_k = k_cand
+
     best_fit = fitted_models[best_k]
 
     comps = best_fit.eval_components(x=x)
@@ -256,8 +307,17 @@ def deconvolve_window(
         pref = f"p{j}_"
         pos_p = best_fit.params[f"{pref}center"]
         amp_p = best_fit.params[f"{pref}amplitude"]
-        fwhm_p = best_fit.params[f"{pref}fwhm"]
         comp_y = np.asarray(comps.get(pref, np.zeros_like(x)), dtype=np.float64)
+        if f"{pref}fwhm" in best_fit.params:
+            fwhm_val = float(best_fit.params[f"{pref}fwhm"].value)
+            fwhm_err_val = (
+                float(best_fit.params[f"{pref}fwhm"].stderr)
+                if best_fit.params[f"{pref}fwhm"].stderr is not None
+                else None
+            )
+        else:
+            fwhm_val = _empirical_fwhm(x, comp_y)
+            fwhm_err_val = None
         peak_height = float(np.max(comp_y)) if comp_y.size > 0 else 0.0
         c_idx = int(np.argmin(np.abs(x - float(pos_p.value))))
         snr = peak_height / max(float(noise_est[c_idx]), 1e-12)
@@ -271,12 +331,12 @@ def deconvolve_window(
         peaks.append(
             Peak(
                 position=float(pos_p.value),
-                fwhm=float(fwhm_p.value),
+                fwhm=fwhm_val,
                 area=float(amp_p.value),
                 amplitude=peak_height,
                 snr=snr,
                 position_err=float(pos_p.stderr) if pos_p.stderr is not None else None,
-                fwhm_err=float(fwhm_p.stderr) if fwhm_p.stderr is not None else None,
+                fwhm_err=fwhm_err_val,
                 area_err=float(amp_p.stderr) if amp_p.stderr is not None else None,
                 reduced_chi2=float(best_fit.redchi),
                 profile=profile,
@@ -307,6 +367,8 @@ def deconvolve_spectrum(
     profile: ProfileType = "voigt",
     criterion: CriterionType = "bic",
     max_components: int = 4,
+    min_delta_bic: float = 10.0,
+    min_component_separation: float | None = None,
     window_pad: float = 0.55,
     min_snr: float = 3.0,
 ) -> SpectrumDeconvolutionResult:
@@ -354,6 +416,8 @@ def deconvolve_spectrum(
             profile=profile,
             criterion=criterion,
             max_components=max(max_components, len(pos_list)),
+            min_delta_bic=min_delta_bic,
+            min_component_separation=min_component_separation,
             initial_positions=pos_list,
             local_noise=local_noise[in_win],
             agreement_map=agreement_map,

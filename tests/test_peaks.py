@@ -190,16 +190,65 @@ def test_deconvolve_bundled_pah_spectrum_and_errors() -> None:
 
 
 def test_misspecification_bic_oversplitting() -> None:
-    """Confirm BIC falsely selects K>=2 when line shape is misspecified."""
+    """Test BIC oversplitting under misspecification and mitigation via asymmetric/Voigt models."""
+    from lmfit.models import SplitLorentzianModel
+
     x = np.linspace(5.4, 7.0, 161)
     clean_gauss = _gauss_area(x, 6.22, 0.18, 0.40)
-    y = clean_gauss + np.random.default_rng(7).normal(0.0, 0.012, size=x.size)
+    y_g = clean_gauss + np.random.default_rng(7).normal(0.0, 0.012, size=x.size)
+    # Forced Lorentzian-only on Gaussian oversplits; Voigt fits Gaussian cleanly with K=1
     fit_lor = deconvolve_window(
         x,
-        y,
+        y_g,
         uncertainty=np.full_like(x, 0.012),
         profile="lorentzian",
         criterion="bic",
         max_components=2,
     )
     assert fit_lor.selected_k >= 2
+
+    fit_voigt_g = deconvolve_window(
+        x,
+        y_g,
+        uncertainty=np.full_like(x, 0.012),
+        profile="voigt",
+        criterion="bic",
+        max_components=2,
+    )
+    assert fit_voigt_g.selected_k == 1
+
+    # Asymmetric red-winged PAH band oversplits with symmetric Voigt, fits K=1 with split_lorentzian
+    sl_m = SplitLorentzianModel()
+    asym_pah = sl_m.eval(
+        sl_m.make_params(center=6.22, sigma=0.06, sigma_r=0.14, amplitude=0.40), x=x
+    )
+    y_a = asym_pah + np.random.default_rng(13).normal(0.0, 0.012, size=x.size)
+    fit_sym_a = deconvolve_window(
+        x,
+        y_a,
+        uncertainty=np.full_like(x, 0.012),
+        profile="voigt",
+        criterion="bic",
+        max_components=2,
+    )
+    assert fit_sym_a.selected_k >= 2
+
+    fit_split = deconvolve_window(
+        x,
+        y_a,
+        uncertainty=np.full_like(x, 0.012),
+        profile="split_lorentzian",
+        criterion="bic",
+        max_components=2,
+    )
+    assert fit_split.selected_k == 1
+
+    fit_skew = deconvolve_window(
+        x,
+        y_a,
+        uncertainty=np.full_like(x, 0.012),
+        profile="skewed_voigt",
+        criterion="bic",
+        max_components=1,
+    )
+    assert fit_skew.selected_k == 1 and fit_skew.peaks[0].fwhm > 0.0
