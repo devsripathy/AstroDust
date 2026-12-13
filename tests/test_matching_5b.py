@@ -18,6 +18,7 @@ from astrodust_spec.matching import (
     VectorMatcher,
     compare_matchers,
     format_comparison_table,
+    generate_synthetic_stress_library,
 )
 from astrodust_spec.matching.dtw import sakoe_chiba_dtw
 from astrodust_spec.types import Spectrum
@@ -174,3 +175,33 @@ def test_neural_experimental_and_common_comparison_harness() -> None:
         assert 0.0 <= row.top1_accuracy <= 1.0
         assert 0.0 <= row.mrr <= 1.0
         assert row.runtime_sec >= 0.0
+
+
+def test_stress_library_size_and_near_isomer_distractors() -> None:
+    lib = generate_synthetic_stress_library(n_entries=54, seed=42)
+    assert len(lib) >= 50
+    assert all(s.provenance is not None and s.provenance.origin == "synthetic" for s in lib)
+    # Verify near-isomer distractors have >0.95 cosine similarity to base PAH templates
+    vec = VectorMatcher("cosine")
+    isomer_01 = [s for s in lib if s.name.endswith("_isomer_01")][0]
+    res = vec.match(isomer_01, lib[:6])
+    assert res[0].calibrated_score > 0.95
+
+
+@pytest.mark.optional_deps
+def test_mixture_bayesian_emcee_optional() -> None:
+    pytest.importorskip("emcee")
+    refs = load_bundled_sample_library()
+    fit = MixtureMatcher(
+        l1_alpha=0.01, n_bootstrap=10, use_bayes=True, n_mcmc_steps=40
+    ).fit_mixture(refs[2], refs)
+    assert "bayes_median_weight" in fit.match_results[0].details
+
+
+@pytest.mark.optional_deps
+def test_neural_torch_backend_optional() -> None:
+    pytest.importorskip("torch")
+    refs = load_bundled_sample_library()
+    res = NeuralEmbeddingMatcher(backend="torch", latent_dim=8, seed=42).match(refs[1], refs)
+    assert res[0].experimental is True
+    assert res[0].details["backend"] == "torch"

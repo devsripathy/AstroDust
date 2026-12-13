@@ -34,3 +34,22 @@ jobs:
 
       - name: Run unit tests with coverage
         run: pytest -m "not network" --cov=astrodust_spec --cov-report=term-missing --cov-fail-under=85
+
+  optional-extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with optional wavelet, bayes, and CPU torch extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[dev,wavelet,bayes]"
+
+      - name: Run optional-dependency tests
+        run: pytest -m "optional_deps" -v

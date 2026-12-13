@@ -52,6 +52,7 @@ addopts = "-ra -q -m 'not network'"
 markers = [
     "network: tests requiring external network access (skipped offline by default)",
     "slow: computationally intensive benchmark tests",
+    "optional_deps: tests exercising optional extras (PyWavelets, emcee, torch)",
 ]
 
 [tool.ruff]

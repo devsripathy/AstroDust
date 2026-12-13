@@ -201,6 +201,7 @@ def test_denoise_methods_benchmark_and_pywt_error(monkeypatch: pytest.MonkeyPatc
     assert out.processing_history[-1]["benchmark"] is not None
 
 
+@pytest.mark.optional_deps
 def test_denoise_pywavelets_sym4_benchmark() -> None:
     pytest.importorskip("pywt")
     bench_sym4 = benchmark_denoisers(seed=42, wavelet="sym4", wavelet_level=3)
