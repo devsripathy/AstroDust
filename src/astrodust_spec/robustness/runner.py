@@ -13,14 +13,14 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 from astrodust_spec.evaluation.calibration import (
-    ScoreProbabilityCalibrator,
-    compute_calibration_metrics,
+    benjamini_hochberg,
+    calibrated_ece,
     empirical_p_value,
 )
 from astrodust_spec.evaluation.null_models import (
     NullMethod,
     build_null_score_distribution,
-    generate_block_shuffle_null,
+    generate_null_spectra,
 )
 from astrodust_spec.matching.base import Matcher, ReferenceLibraryCache
 from astrodust_spec.robustness.perturbations import (
@@ -56,12 +56,14 @@ class RobustnessSweepConfig:
     base_seed: int = 42
     top_k: int = 3
     breaking_point_threshold: float = 0.70
+    stab_threshold: float = 0.50
     fdr_alpha: float = 0.05
     n_null: int = 99
     null_method: NullMethod = "block_shuffle"
     n_workers: int = 1
     executor_type: Literal["thread", "process"] = "thread"
     n_bootstrap_ci: int = 300
+    near_isomer_distractors: int = 0
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,11 @@ class RobustnessTrialRecord:
     p_value: float
     null_false_positive: int
     data_origin_label: str
+    null_false_positive_pre: int = 0
+    shift_um: float = 0.0
+    broadening_um: float = 0.0
+    prior_penalty: float = 0.0
+    unpenalized_score: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,11 @@ class RobustnessSummaryRow:
     score_stability_mean: float
     null_fpr_05: float
     data_origin_label: str
+    roc_auc_ci95_low: float = 0.0
+    roc_auc_ci95_high: float = 1.0
+    null_fpr_pre_05: float = 0.0
+    med_abs_shift_um: float = 0.0
+    med_broadening_um: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -119,6 +131,9 @@ class BreakingPoint:
     threshold: float
     baseline_top1: float
     definition: str
+    stab_breaking_level: float | None = None
+    stab_threshold: float = 0.50
+    baseline_stab: float = 1.0
 
 
 @dataclass
@@ -191,6 +206,28 @@ def _bootstrap_ci95(
     return float(lo), float(hi)
 
 
+def _bootstrap_auc_ci95(
+    true_scores: Sequence[float],
+    dist_scores: Sequence[float],
+    rng: np.random.Generator,
+    n_boot: int = 300,
+) -> tuple[float, float, float]:
+    t_arr = np.asarray(true_scores, dtype=np.float64)
+    d_arr = np.asarray(dist_scores, dtype=np.float64)
+    y = np.array([1] * t_arr.size + [0] * d_arr.size, dtype=int)
+    s = np.concatenate([t_arr, d_arr])
+    if float(np.std(s)) <= 1e-12 or t_arr.size < 2:
+        return 0.5, 0.5, 0.5
+    auc = float(roc_auc_score(y, s))
+    aucs = np.empty(n_boot, dtype=np.float64)
+    for b in range(n_boot):
+        idx = rng.integers(0, t_arr.size, size=t_arr.size)
+        sb = np.concatenate([t_arr[idx], d_arr[idx]])
+        aucs[b] = float(roc_auc_score(y, sb)) if float(np.std(sb)) > 1e-12 else 0.5
+    lo, hi = np.percentile(aucs, [2.5, 97.5])
+    return auc, float(lo), float(hi)
+
+
 def _run_single_trial(args: tuple[Any, ...]) -> RobustnessTrialRecord:
     """Top-level picklable worker executing one deterministic perturbation trial."""
     (
@@ -203,8 +240,10 @@ def _run_single_trial(args: tuple[Any, ...]) -> RobustnessTrialRecord:
         base_seed,
         top_k,
         fdr_alpha,
+        null_method,
         baseline_score,
-        null_dist_scores_col,
+        null_matrix,
+        ref_to_col,
         origin_label,
     ) = args
 
@@ -222,14 +261,31 @@ def _run_single_trial(args: tuple[Any, ...]) -> RobustnessTrialRecord:
     max_dist = max(distractor_scores) if distractor_scores else 0.0
 
     # Evaluate p-value against search-multiplicity-preserving null distribution
-    p_val = empirical_p_value(true_res.calibrated_score, null_dist_scores_col)
+    t_col = ref_to_col[target_spec.name]
+    p_val = empirical_p_value(true_res.calibrated_score, null_matrix[:, t_col])
 
-    # Null validity check under perturbation: draw a perturbed null probe and test p <= alpha
-    null_probe = generate_block_shuffle_null(q_pert, 1, rng=rng)[0]
+    # Disjoint null validity test under perturbation: draw a null probe from q_pert using
+    # a dedicated independent seed, evaluate across the whole library, and check pre- & post-BH.
+    probe_seed = derive_trial_seed(base_seed + 31337, perturbation, level, trial_id)
+    null_probe = generate_null_spectra(q_pert, method=null_method, n_null=1, seed=probe_seed)[0]
     null_ranked = matcher.match(null_probe, cache_or_lib)
-    null_target_res = next(r for r in null_ranked if r.reference_name == target_spec.name)
-    p_null = empirical_p_value(null_target_res.calibrated_score, null_dist_scores_col)
+    p_null_vec = np.array(
+        [
+            empirical_p_value(nr.calibrated_score, null_matrix[:, ref_to_col[nr.reference_name]])
+            for nr in null_ranked
+        ],
+        dtype=np.float64,
+    )
+    q_null_bh = benjamini_hochberg(p_null_vec)
+    null_target_idx = next(
+        i for i, nr in enumerate(null_ranked) if nr.reference_name == target_spec.name
+    )
+    p_null_pre = float(p_null_vec[null_target_idx])
+    # Family-wise / library-wide BH rejection check under H0 (must remain <= alpha)
+    post_bh_rejected = int(bool(np.any(q_null_bh <= fdr_alpha)))
 
+    unpen = float(true_res.details.get("unpenalized_score", true_res.raw_score))
+    pen = float(true_res.details.get("prior_penalty", max(0.0, unpen - true_res.calibrated_score)))
     stability = 1.0 - min(abs(true_res.calibrated_score - baseline_score), 1.0)
     return RobustnessTrialRecord(
         method=matcher.name,
@@ -245,7 +301,12 @@ def _run_single_trial(args: tuple[Any, ...]) -> RobustnessTrialRecord:
         max_distractor_score=float(max_dist),
         score_stability=float(stability),
         p_value=float(p_val),
-        null_false_positive=1 if p_null <= fdr_alpha else 0,
+        null_false_positive=post_bh_rejected,
+        null_false_positive_pre=1 if p_null_pre <= fdr_alpha else 0,
+        shift_um=float(true_res.shift),
+        broadening_um=float(true_res.broadening),
+        prior_penalty=pen,
+        unpenalized_score=unpen,
         data_origin_label=origin_label,
     )
 
@@ -256,18 +317,22 @@ def identify_breaking_point(
     method: str,
     perturbation: str,
     threshold: float = 0.70,
+    stab_threshold: float = 0.50,
 ) -> BreakingPoint:
-    """Identify breaking point as first level where top-1 95% CI upper bound < threshold."""
+    """Identify breaking points for top-1 CI95 upper < threshold and stab < stab_threshold."""
     rows = [s for s in summaries if s.method == method and s.perturbation == perturbation]
     if not rows:
         raise ValueError(f"No summary rows for ({method!r}, {perturbation!r}).")
 
     baseline_top1 = rows[0].top1_mean
+    baseline_stab = rows[0].score_stability_mean
     breaking_lvl: float | None = None
+    stab_breaking_lvl: float | None = None
     for row in rows:
-        if row.top1_ci95_high < threshold:
+        if breaking_lvl is None and row.top1_ci95_high < threshold:
             breaking_lvl = row.level
-            break
+        if stab_breaking_lvl is None and row.score_stability_mean < stab_threshold:
+            stab_breaking_lvl = row.level
 
     return BreakingPoint(
         method=method,
@@ -275,8 +340,12 @@ def identify_breaking_point(
         breaking_level=breaking_lvl,
         threshold=threshold,
         baseline_top1=baseline_top1,
+        stab_breaking_level=stab_breaking_lvl,
+        stab_threshold=stab_threshold,
+        baseline_stab=baseline_stab,
         definition=(
-            f"First level in sweep order where top1_ci95_high < {threshold:.2f}."
+            f"top1_break: first level with top1_ci95_high < {threshold:.2f}; "
+            f"stab_break: first level with score_stability_mean < {stab_threshold:.2f}."
         ),
     )
 
@@ -312,8 +381,19 @@ def run_robustness_sweep(
     if not pool_idx:
         pool_idx = [0]
 
+    eff_library = (
+        scale_library_with_distractors(
+            library,
+            target_size=len(library) + config.near_isomer_distractors,
+            near_isomer_fraction=1.0,
+            seed=config.base_seed + 4242,
+        )
+        if config.near_isomer_distractors > 0 and config.perturbation != "library_scaling"
+        else list(library)
+    )
+
     report = RobustnessReport()
-    base_cache = ReferenceLibraryCache(library)
+    base_cache = ReferenceLibraryCache(eff_library)
     base_cache.get_matrix()
     base_cache.get_peaks()
 
@@ -321,14 +401,14 @@ def run_robustness_sweep(
         # Unperturbed baseline scores for score-stability measurement
         base_scores: dict[str, float] = {}
         for idx in pool_idx:
-            t_s = library[idx]
+            t_s = eff_library[idx]
             b_res = next(r for r in matcher.match(t_s, base_cache) if r.reference_name == t_s.name)
             base_scores[t_s.name] = float(b_res.calibrated_score)
 
         for level in config.levels:
             if config.perturbation == "library_scaling":
                 lvl_lib = scale_library_with_distractors(
-                    library,
+                    eff_library,
                     target_size=int(level),
                     seed=config.base_seed + int(level),
                 )
@@ -336,32 +416,52 @@ def run_robustness_sweep(
                 lvl_cache.get_matrix()
                 lvl_cache.get_peaks()
             else:
+                lvl_lib = eff_library
                 lvl_cache = base_cache
 
-            # Build search-multiplicity-preserving perturbed null distributions once per target
-            # at this (perturbation, level) using dedicated null seed offset.
-            null_cols: dict[str, Any] = {}
+            ref_to_col = {s.name: i for i, s in enumerate(lvl_lib)}
+            # Build disjoint search-multiplicity-preserving perturbed null distributions
+            # pooled across multiple independent noise realizations to eliminate single-draw bias.
+            n_fit_draws = (
+                min(5, max(1, config.n_null // 5))
+                if config.perturbation in ("white_noise", "pink_noise", "missing_windows")
+                else 1
+            )
+            chunk_sizes = [config.n_null // n_fit_draws] * n_fit_draws
+            for k_i in range(config.n_null % n_fit_draws):
+                chunk_sizes[k_i] += 1
+
+            null_mats: dict[str, Any] = {}
             for idx in pool_idx:
-                t_s = library[idx]
-                rng_null_p = np.random.default_rng(
-                    derive_trial_seed(config.base_seed + 99991, config.perturbation, level, idx)
-                )
-                q_ref_pert = _apply_perturbation(t_s, config.perturbation, level, rng_null_p)
-                ndist = build_null_score_distribution(
-                    q_ref_pert,
-                    lvl_cache,
-                    matcher,
-                    null_method=config.null_method,
-                    n_null=config.n_null,
-                    seed=config.base_seed + 5000 + idx,
-                )
-                col_i = list(ndist.reference_names).index(t_s.name)
-                null_cols[t_s.name] = ndist.scores[:, col_i]
+                t_s = eff_library[idx]
+                chunks = []
+                for draw_k, c_sz in enumerate(chunk_sizes):
+                    if c_sz <= 0:
+                        continue
+                    rng_null_p = np.random.default_rng(
+                        derive_trial_seed(
+                            config.base_seed + 99991 + draw_k * 101,
+                            config.perturbation,
+                            level,
+                            idx,
+                        )
+                    )
+                    q_ref_pert = _apply_perturbation(t_s, config.perturbation, level, rng_null_p)
+                    ndist = build_null_score_distribution(
+                        q_ref_pert,
+                        lvl_cache,
+                        matcher,
+                        null_method=config.null_method,
+                        n_null=c_sz,
+                        seed=config.base_seed + 5000 + idx * 31 + draw_k,
+                    )
+                    chunks.append(ndist.scores)
+                null_mats[t_s.name] = np.vstack(chunks)
 
             tasks: list[tuple[Any, ...]] = []
             for trial_id in range(config.n_seeds):
                 t_idx = pool_idx[trial_id % len(pool_idx)]
-                t_spec = library[t_idx]
+                t_spec = eff_library[t_idx]
                 tasks.append(
                     (
                         matcher,
@@ -373,8 +473,10 @@ def run_robustness_sweep(
                         config.base_seed,
                         config.top_k,
                         config.fdr_alpha,
+                        config.null_method,
                         base_scores[t_spec.name],
-                        null_cols[t_spec.name],
+                        null_mats[t_spec.name],
+                        ref_to_col,
                         origin_label,
                     )
                 )
@@ -399,40 +501,25 @@ def run_robustness_sweep(
             top1_vals = [float(r.top1_hit) for r in trial_records]
             topk_vals = [float(r.topk_hit) for r in trial_records]
             mrr_vals = [r.reciprocal_rank for r in trial_records]
+            t_scores = [r.true_score for r in trial_records]
+            d_scores = [r.max_distractor_score for r in trial_records]
 
             t1_lo, t1_hi = _bootstrap_ci95(top1_vals, boot_rng, config.n_bootstrap_ci)
             tk_lo, tk_hi = _bootstrap_ci95(topk_vals, boot_rng, config.n_bootstrap_ci)
             mr_lo, mr_hi = _bootstrap_ci95(mrr_vals, boot_rng, config.n_bootstrap_ci)
+            auc, auc_lo, auc_hi = _bootstrap_auc_ci95(
+                t_scores, d_scores, boot_rng, config.n_bootstrap_ci
+            )
 
             y_bin = np.array([1] * len(trial_records) + [0] * len(trial_records))
-            sc_bin = np.array(
-                [r.true_score for r in trial_records]
-                + [r.max_distractor_score for r in trial_records]
+            sc_bin = np.array(t_scores + d_scores)
+            ece_val = calibrated_ece(
+                sc_bin,
+                y_bin,
+                n_bins=5,
+                test_frac=0.3,
+                seed=derive_trial_seed(config.base_seed + 88888, config.perturbation, level, 0),
             )
-            auc = (
-                float(roc_auc_score(y_bin, sc_bin))
-                if float(np.std(sc_bin)) > 1e-12
-                else 0.5
-            )
-            # Out-of-fold Platt probability calibration so ECE reflects held-out calibration
-            if len(np.unique(y_bin)) == 2 and float(np.std(sc_bin)) > 1e-12 and y_bin.size >= 4:
-                oof_probs = np.empty_like(sc_bin, dtype=np.float64)
-                half = np.arange(sc_bin.size) % 2 == 0
-                for train_m, test_m in ((half, ~half), (~half, half)):
-                    if (
-                        len(np.unique(y_bin[train_m])) < 2
-                        or float(np.std(sc_bin[train_m])) <= 1e-12
-                    ):
-                        oof_probs[test_m] = 0.5
-                    else:
-                        oof_probs[test_m] = (
-                            ScoreProbabilityCalibrator("platt")
-                            .fit(sc_bin[train_m], y_bin[train_m])
-                            .predict_proba(sc_bin[test_m])
-                        )
-                ece_val = compute_calibration_metrics(oof_probs, y_bin, n_bins=5).ece
-            else:
-                ece_val = 0.0
 
             report.summaries.append(
                 RobustnessSummaryRow(
@@ -450,9 +537,16 @@ def run_robustness_sweep(
                     mrr_ci95_low=mr_lo,
                     mrr_ci95_high=mr_hi,
                     roc_auc=auc,
+                    roc_auc_ci95_low=auc_lo,
+                    roc_auc_ci95_high=auc_hi,
                     ece=ece_val,
                     score_stability_mean=float(np.mean([r.score_stability for r in trial_records])),
                     null_fpr_05=float(np.mean([r.null_false_positive for r in trial_records])),
+                    null_fpr_pre_05=float(
+                        np.mean([r.null_false_positive_pre for r in trial_records])
+                    ),
+                    med_abs_shift_um=float(np.median(np.abs([r.shift_um for r in trial_records]))),
+                    med_broadening_um=float(np.median([r.broadening_um for r in trial_records])),
                     data_origin_label=origin_label,
                 )
             )
@@ -462,6 +556,7 @@ def run_robustness_sweep(
             method=matcher.name,
             perturbation=config.perturbation,
             threshold=config.breaking_point_threshold,
+            stab_threshold=config.stab_threshold,
         )
         report.breaking_points.append(bp)
 
