@@ -43,18 +43,18 @@ def estimate_local_noise_mad(
 
     resid = np.zeros(n, dtype=np.float64)
     resid[1:-1] = y_interp[1:-1] - 0.5 * (y_interp[:-2] + y_interp[2:])
-    resid[0] = resid[1]
-    resid[-1] = resid[-2]
+    resid[0] = resid[2] if n > 2 else resid[1]
+    resid[-1] = resid[-3] if n > 2 else resid[-2]
 
     win = max(5, min(window_size if window_size % 2 == 1 else window_size + 1, n))
-    local_med = median_filter(resid, size=win, mode="nearest")
+    local_med = median_filter(resid, size=win, mode="reflect")
     abs_dev = np.abs(resid - local_med)
-    local_mad = median_filter(abs_dev, size=win, mode="nearest")
+    local_mad = median_filter(abs_dev, size=win, mode="reflect")
     sigma = local_mad / (_MAD_GAUSS_SCALE * _DIFF2_NOISE_FACTOR)
 
-    # Fallback floor where local median filter collapses to exact zero
+    # Prevent boundary/local collapse below half the global noise scale
     global_mad = float(np.median(abs_dev)) / (_MAD_GAUSS_SCALE * _DIFF2_NOISE_FACTOR)
-    floor = max(global_mad * 0.25, float(np.ptp(y_interp)) * 1e-6, 1e-12)
+    floor = max(global_mad * 0.50, float(np.ptp(y_interp)) * 1e-6, 1e-12)
     return np.asarray(np.maximum(sigma, floor), dtype=np.float64)
 
 
@@ -126,7 +126,7 @@ def detect_second_derivative(
     return [
         int(i)
         for i in indices
-        if valid[i] and flux[i] >= 0.9 * min_snr * local_noise[i]
+        if valid[i] and flux[i] >= min_snr * local_noise[i]
     ]
 
 
@@ -186,7 +186,7 @@ def detect_cwt(
     selected = [
         idx
         for idx, count, _ in clusters
-        if count >= 2 and valid[idx] and flux[idx] >= 0.9 * min_snr * local_noise[idx]
+        if count >= 2 and valid[idx] and flux[idx] >= min_snr * local_noise[idx]
     ]
     return sorted(selected)
 
@@ -208,9 +208,11 @@ def detect_peaks(
             ``local_noise`` is the sliding-window MAD estimate of centered second
             differences (``estimate_local_noise_mad``), floored by ``spectrum.uncertainty``
             when provided.
-        FPR (False Positive Rate / False Discovery Proportion): Fraction of detected
-            peaks in a spectrum that do not fall within ``tol`` of any ground-truth
-            peak center, i.e., ``FP / max(TP + FP, 1)``.
+        FDP (False Discovery Proportion): Fraction of detected peaks in a spectrum
+            that do not match any ground-truth center within ``tol``, i.e.
+            ``FP / max(TP + FP, 1)``.
+        Window FPR: Fraction of background (non-peak) spectral resolution windows
+            producing a false positive detection, ``FP / max(N_background_windows, 1)``.
     """
     if not methods:
         raise ValueError("At least one detection method must be specified.")
