@@ -17,6 +17,7 @@ from astrodust_spec.preprocess import (
     PreprocessPipeline,
     ResampleStep,
     benchmark_baselines,
+    benchmark_baselines_heldout,
     benchmark_denoisers,
     compute_bin_edges,
     conservative_rebin,
@@ -137,6 +138,17 @@ def test_baseline_methods_and_evidence_benchmark() -> None:
     assert by_method["arpls"].baseline_rmse < 0.025
     assert by_method["arpls"].baseline_rmse <= by_method["polynomial"].baseline_rmse
 
+    # Held-out benchmark (seed=101) including 9.7 um silicate dip & steep slope
+    held = benchmark_baselines_heldout(seed=101)
+    sil_arpls = [
+        r for r in held if r.continuum_name == "silicate_9p7_dip" and r.method == "arpls"
+    ][0]
+    sin_arpls = [
+        r for r in held if r.continuum_name == "sinusoidal_drift" and r.method == "arpls"
+    ][0]
+    assert sin_arpls.baseline_rmse < 0.035
+    assert sil_arpls.baseline_rmse > 0.10  # documented failure regime on sharp 9.7 um dip
+
     x = np.linspace(3.0, 20.0, 200)
     y = 0.2 + 0.02 * x + np.exp(-0.5 * ((x - 7.7) / 0.3) ** 2)
     for m in ("arpls", "airpls", "polynomial", "rubberband"):
@@ -159,6 +171,7 @@ def test_denoise_methods_benchmark_and_pywt_error(monkeypatch: pytest.MonkeyPatc
     by_m = {b.method: b for b in bench}
     assert by_m["savgol"].snr_gain > 1.3
     assert by_m["savgol"].passed_distortion_gate
+    assert by_m["savgol"].width_broadening_pct <= 20.0
     assert by_m["savgol"].height_bias_pct < by_m["wavelet"].height_bias_pct
 
     x = np.linspace(3.0, 20.0, 200)
@@ -186,6 +199,14 @@ def test_denoise_methods_benchmark_and_pywt_error(monkeypatch: pytest.MonkeyPatc
     out = step.apply(spec)
     assert out.processing_history[-1]["chosen_method"] == "savgol"
     assert out.processing_history[-1]["benchmark"] is not None
+
+
+def test_denoise_pywavelets_sym4_benchmark() -> None:
+    pytest.importorskip("pywt")
+    bench_sym4 = benchmark_denoisers(seed=42, wavelet="sym4", wavelet_level=3)
+    w_sym4 = [b for b in bench_sym4 if b.method == "wavelet"][0]
+    assert w_sym4.snr_gain > 2.0
+    assert w_sym4.passed_distortion_gate  # sym4 passes both height <=10% and width <=20%
 
 
 def test_mask_normalize_and_composable_pipeline(tmp_path: Path) -> None:
@@ -244,6 +265,10 @@ def test_mask_normalize_and_composable_pipeline(tmp_path: Path) -> None:
     res_disabled = ResampleStep(enabled=False).apply(obs)
     assert np.allclose(res_disabled.flux, obs.flux)
 
-    # Pipeline dict error paths
+    # Pipeline dict error paths & skip_for_matching ablation toggle
+    cfg.preprocess["denoise"]["skip_for_matching"] = True
+    match_pipe = PreprocessPipeline.from_config(cfg, for_matching=True)
+    den_steps = [s for s in match_pipe.steps if s.step_name == "denoise"]
+    assert len(den_steps) == 1 and not den_steps[0].enabled
     with pytest.raises(ValueError, match="Unknown preprocessing step"):
         PreprocessPipeline.from_dict({"steps": [{"step": "nonexistent"}]})

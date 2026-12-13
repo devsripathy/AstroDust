@@ -9,6 +9,7 @@ from astrodust_spec.preprocess.baseline import (
     baseline_polynomial,
     baseline_rubberband,
     benchmark_baselines,
+    benchmark_baselines_heldout,
     estimate_baseline,
 )
 from astrodust_spec.preprocess.denoise import (
@@ -43,6 +44,7 @@ __all__ = [
     "baseline_polynomial",
     "baseline_rubberband",
     "benchmark_baselines",
+    "benchmark_baselines_heldout",
     "benchmark_denoisers",
     "compute_bin_edges",
     "conservative_rebin",

@@ -215,6 +215,7 @@ class BaselineBenchmarkResult:
     baseline_rmse: float
     baseline_bias: float
     band_flux_rel_err: float
+    continuum_name: str = "aggregate"
 
 
 def benchmark_baselines(seed: int = 42) -> list[BaselineBenchmarkResult]:
@@ -266,6 +267,55 @@ def benchmark_baselines(seed: int = 42) -> list[BaselineBenchmarkResult]:
                 band_flux_rel_err=float(np.mean(flux_errs)),
             )
         )
+    return results
+
+
+def benchmark_baselines_heldout(seed: int = 101) -> list[BaselineBenchmarkResult]:
+    """Held-out baseline benchmark with unseen silicate 9.7 um dip, steep slope, and drift."""
+    rng = np.random.default_rng(seed)
+    lam = np.linspace(3.0, 20.0, 851)
+
+    def _lorentz(x0: float, fwhm: float, amp: float) -> FloatArray:
+        g = 0.5 * fwhm
+        return np.asarray(amp * (g**2) / ((lam - x0) ** 2 + g**2), dtype=np.float64)
+
+    # Different band widths and ratios from the tuning benchmark
+    signal = (
+        _lorentz(3.29, 0.09, 0.80)
+        + _lorentz(6.22, 0.22, 1.10)
+        + _lorentz(7.70, 0.48, 1.50)
+        + _lorentz(8.60, 0.28, 0.60)
+        + _lorentz(11.23, 0.24, 1.00)
+        + _lorentz(12.74, 0.34, 0.50)
+    )
+    true_band_flux = float(np.trapezoid(signal, lam))
+    u = (lam - 3.0) / 17.0
+    continua: dict[str, FloatArray] = {
+        "silicate_9p7_dip": 0.85 - 0.55 * np.exp(-0.5 * ((lam - 9.7) / 1.1) ** 2) + 0.15 * u,
+        "steep_thermal": 0.05 + 1.8 * (u**2.2),
+        "sinusoidal_drift": 0.45 + 0.18 * np.sin(2.0 * np.pi * u) + 0.30 * u,
+    }
+
+    methods: tuple[BaselineMethod, ...] = ("arpls", "polynomial", "airpls", "rubberband")
+    results: list[BaselineBenchmarkResult] = []
+    for cname, cont in continua.items():
+        noise = rng.normal(0.0, 0.015, size=lam.size)
+        obs = signal + cont + noise
+        for method in methods:
+            est = estimate_baseline(lam, obs, method=method)
+            rmse = float(np.sqrt(np.mean((est - cont) ** 2)))
+            bias = float(np.mean(est - cont))
+            rec_flux = float(np.trapezoid(obs - est, lam))
+            ferr = abs(rec_flux - true_band_flux) / true_band_flux
+            results.append(
+                BaselineBenchmarkResult(
+                    method=method,
+                    baseline_rmse=rmse,
+                    baseline_bias=bias,
+                    band_flux_rel_err=ferr,
+                    continuum_name=cname,
+                )
+            )
     return results
 
 

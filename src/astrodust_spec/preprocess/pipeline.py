@@ -106,8 +106,13 @@ class PreprocessPipeline:
         return cls.from_dict(raw)
 
     @classmethod
-    def from_config(cls, cfg: AstroDustConfig) -> PreprocessPipeline:
-        """Build a PreprocessPipeline from an AstroDustConfig object."""
+    def from_config(cls, cfg: AstroDustConfig, *, for_matching: bool = False) -> PreprocessPipeline:
+        """Build a PreprocessPipeline from an AstroDustConfig object.
+
+        When ``for_matching=True`` and ``preprocess.denoise.skip_for_matching`` is enabled,
+        the denoising step is bypassed so smoothing-induced broadening does not bias
+        shift/broadening matching.
+        """
         prep = cfg.preprocess
         steps: list[PreprocessStep] = []
 
@@ -145,15 +150,18 @@ class PreprocessPipeline:
 
         den_cfg = dict(prep.get("denoise", {}))
         if den_cfg:
+            den_enabled = bool(den_cfg.get("enabled", True))
+            if for_matching and bool(den_cfg.get("skip_for_matching", False)):
+                den_enabled = False
             steps.append(
                 DenoiseStep(
                     method=den_cfg.get("method", "auto_benchmark"),
-                    savgol_window=int(den_cfg.get("savgol_window", 11)),
+                    savgol_window=int(den_cfg.get("savgol_window", 7)),
                     savgol_polyorder=int(den_cfg.get("savgol_polyorder", 3)),
                     wavelet=str(den_cfg.get("wavelet", "haar")),
                     wavelet_level=int(den_cfg.get("wavelet_level", 3)),
                     uncertainty_mode=den_cfg.get("uncertainty_mode", "analytic"),
-                    enabled=bool(den_cfg.get("enabled", True)),
+                    enabled=den_enabled,
                 )
             )
 

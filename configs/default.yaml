@@ -27,9 +27,12 @@ preprocess:
     max_iter: 100
   denoise:
     enabled: true
-    method: auto_benchmark   # chooses savgol vs wavelet by SNR-vs-distortion
+    skip_for_matching: false  # set true in matching ablations to avoid smoothing broadening
+    method: auto_benchmark    # chooses savgol vs wavelet by SNR-vs-distortion
     savgol_window: 7
     savgol_polyorder: 3
+    max_height_distortion_pct: 10.0
+    max_width_broadening_pct: 20.0
   normalize:
     enabled: true
     method: area

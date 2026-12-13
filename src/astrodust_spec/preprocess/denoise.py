@@ -176,6 +176,7 @@ def benchmark_denoisers(
     wavelet_level: int = 3,
     noise_sigma: float = 0.04,
     max_height_distortion_pct: float = 10.0,
+    max_width_broadening_pct: float = 20.0,
     seed: int = 42,
 ) -> list[DenoiseBenchmarkResult]:
     """Benchmark Savitzky-Golay vs. Wavelet denoising on planted multi-width PAH features."""
@@ -230,14 +231,18 @@ def benchmark_denoisers(
                 pos_biases.append(abs(d_pos - c_pos))
 
         mean_h = float(np.mean(height_biases))
+        mean_w = float(np.mean(width_biases))
         results.append(
             DenoiseBenchmarkResult(
                 method=method,
                 snr_gain=float(np.mean(snr_gains)),
                 height_bias_pct=mean_h,
-                width_broadening_pct=float(np.mean(width_biases)),
+                width_broadening_pct=mean_w,
                 position_bias_um=float(np.mean(pos_biases)),
-                passed_distortion_gate=mean_h <= max_height_distortion_pct,
+                passed_distortion_gate=(
+                    mean_h <= max_height_distortion_pct
+                    and mean_w <= max_width_broadening_pct
+                ),
             )
         )
     return results
@@ -257,6 +262,7 @@ class DenoiseStep:
         wavelet: str = "haar",
         wavelet_level: int = 3,
         max_height_distortion_pct: float = 10.0,
+        max_width_broadening_pct: float = 20.0,
         uncertainty_mode: Literal["analytic", "mc"] = "analytic",
         n_mc: int = 40,
         enabled: bool = True,
@@ -267,6 +273,7 @@ class DenoiseStep:
         self.wavelet = wavelet
         self.wavelet_level = int(wavelet_level)
         self.max_height_distortion_pct = float(max_height_distortion_pct)
+        self.max_width_broadening_pct = float(max_width_broadening_pct)
         self.uncertainty_mode: Literal["analytic", "mc"] = uncertainty_mode
         self.n_mc = int(n_mc)
         self.enabled = enabled
@@ -290,6 +297,7 @@ class DenoiseStep:
                 wavelet=self.wavelet,
                 wavelet_level=self.wavelet_level,
                 max_height_distortion_pct=self.max_height_distortion_pct,
+                max_width_broadening_pct=self.max_width_broadening_pct,
                 seed=42,
             )
             bench_summary = [
@@ -385,6 +393,7 @@ class DenoiseStep:
             "wavelet": self.wavelet,
             "wavelet_level": self.wavelet_level,
             "max_height_distortion_pct": self.max_height_distortion_pct,
+            "max_width_broadening_pct": self.max_width_broadening_pct,
             "uncertainty_mode": self.uncertainty_mode,
             "n_mc": self.n_mc,
         }
@@ -398,6 +407,7 @@ class DenoiseStep:
             wavelet=str(data.get("wavelet", "haar")),
             wavelet_level=int(data.get("wavelet_level", 3)),
             max_height_distortion_pct=float(data.get("max_height_distortion_pct", 10.0)),
+            max_width_broadening_pct=float(data.get("max_width_broadening_pct", 20.0)),
             uncertainty_mode=data.get("uncertainty_mode", "analytic"),
             n_mc=int(data.get("n_mc", 40)),
             enabled=bool(data.get("enabled", True)),
