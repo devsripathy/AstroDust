@@ -230,12 +230,14 @@ class ShiftBroadenMatcher:
             matched, unmatched_ref, unmatched_obs = extract_band_overlap(
                 obs_peaks, ref_peaks_map[ref_spec.name], tol=max(0.25, self.shift_max)
             )
+            raw_s = float(best_raw_score[i])
+            pen_s = float(best_pen_score[i])
             results.append(
                 MatchResult(
                     reference_name=ref_spec.name,
                     metric=self.name,
-                    raw_score=float(best_raw_score[i]),
-                    calibrated_score=float(best_pen_score[i]),
+                    raw_score=raw_s,
+                    calibrated_score=pen_s,
                     rank=rank_idx,
                     shift=float(best_shift[i]),
                     broadening=float(best_broad[i]),
@@ -245,6 +247,10 @@ class ShiftBroadenMatcher:
                     p_value=None,
                     q_value=None,
                     details={
+                        "delta_um": float(best_shift[i]),
+                        "sigma_broad": float(best_broad[i]),
+                        "prior_penalty": float(raw_s - pen_s),
+                        "unpenalized_score": raw_s,
                         "denoise_compensated": sg_params is not None,
                         "savgol_params": list(sg_params) if sg_params is not None else None,
                         "n_grid_points": n_grid_points,
