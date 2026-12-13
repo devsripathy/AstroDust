@@ -414,14 +414,23 @@ def run_robustness_sweep(
                 if float(np.std(sc_bin)) > 1e-12
                 else 0.5
             )
-            # In-sample monotone Platt check (or fallback if single-class scores)
-            if len(np.unique(y_bin)) == 2 and float(np.std(sc_bin)) > 1e-12:
-                cal_probs = (
-                    ScoreProbabilityCalibrator("isotonic")
-                    .fit(sc_bin, y_bin)
-                    .predict_proba(sc_bin)
-                )
-                ece_val = compute_calibration_metrics(cal_probs, y_bin, n_bins=5).ece
+            # Out-of-fold Platt probability calibration so ECE reflects held-out calibration
+            if len(np.unique(y_bin)) == 2 and float(np.std(sc_bin)) > 1e-12 and y_bin.size >= 4:
+                oof_probs = np.empty_like(sc_bin, dtype=np.float64)
+                half = np.arange(sc_bin.size) % 2 == 0
+                for train_m, test_m in ((half, ~half), (~half, half)):
+                    if (
+                        len(np.unique(y_bin[train_m])) < 2
+                        or float(np.std(sc_bin[train_m])) <= 1e-12
+                    ):
+                        oof_probs[test_m] = 0.5
+                    else:
+                        oof_probs[test_m] = (
+                            ScoreProbabilityCalibrator("platt")
+                            .fit(sc_bin[train_m], y_bin[train_m])
+                            .predict_proba(sc_bin[test_m])
+                        )
+                ece_val = compute_calibration_metrics(oof_probs, y_bin, n_bins=5).ece
             else:
                 ece_val = 0.0
 
