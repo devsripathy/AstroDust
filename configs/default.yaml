@@ -45,8 +45,11 @@ peaks:
 matching:
   metrics: [cosine, pearson, sam, peak_hungarian, shift_broaden, dtw, nnls_mixture]
   shift_max_um: 0.25
-  shift_penalty: 0.5
+  shift_scale_um: 0.10
+  shift_penalty: 0.05
   broaden_grid_um: [0.0, 0.02, 0.05, 0.10, 0.15]
+  broaden_scale_um: 0.10
+  broaden_penalty: 0.02
   dtw_sakoe_chiba_radius: 12
   fg_prior_weight: 0.10
 

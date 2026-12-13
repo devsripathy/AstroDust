@@ -84,7 +84,6 @@ ignore_missing_imports = true
 [tool.coverage.run]
 source = ["src/astrodust_spec"]
 branch = true
-omit = ["src/astrodust_spec/cli.py"]
 
 [tool.coverage.report]
 show_missing = true

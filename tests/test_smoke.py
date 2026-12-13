@@ -181,6 +181,8 @@ def test_dataclasses_and_cli_smoke(tmp_path: Path, capsys: pytest.CaptureFixture
 
     assert cli.main(["--version"]) == 0
     assert "astrodust-spec 0.1.0" in capsys.readouterr().out
+    assert cli.main([]) == 0
+    assert "usage: astrodust" in capsys.readouterr().out
 
     cfg_path = tmp_path / "cfg.yaml"
     out_dir = tmp_path / "run_out"
@@ -190,3 +192,6 @@ def test_dataclasses_and_cli_smoke(tmp_path: Path, capsys: pytest.CaptureFixture
     )
     assert cli.main(["run", "--config", str(cfg_path)]) == 0
     assert (out_dir / "manifest.json").is_file()
+    assert cli.main(["match", "--config", str(cfg_path)]) == 0
+    assert cli.main(["robustness", "--config", str(cfg_path)]) == 0
+    assert cli.main(["report", "--config", str(cfg_path)]) == 0

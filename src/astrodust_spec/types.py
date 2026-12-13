@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 
 SpectralKind = Literal["emission", "absorbance", "transmission"]
 Regime = Literal["pah_emission", "ice_absorption"]
+DataOrigin = Literal["real", "synthetic"]
 
 FloatArray = NDArray[np.float64]
 
@@ -25,7 +26,12 @@ class ProvenanceRecord:
     citation: str
     downloaded_utc: str
     sha256: str
+    origin: DataOrigin = "real"
     notes: str = ""
+
+    def __post_init__(self) -> None:
+        if self.origin not in ("real", "synthetic"):
+            raise ValueError(f"origin must be 'real' or 'synthetic', got {self.origin!r}.")
 
 
 @dataclass

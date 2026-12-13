@@ -1,0 +1,10 @@
+# axis_unit: um
+# flux_unit: W / (m2 * um)
+# spectral_kind: emission
+# regime: pah_emission
+wavelength_um,flux,uncertainty
+3.20,0.12,0.01
+3.30,0.95,0.02
+6.20,1.10,0.02
+7.70,1.40,0.03
+11.20,0.85,0.02

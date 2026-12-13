@@ -1,0 +1,90 @@
+{
+  "observations/ngc7023_like_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "ngc7023_like_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "{\"ground_truth_weights\": {\"pah_cation_compact_synth\": 0.55, \"pah_neutral_compact_synth\": 0.3, \"pah_large_circum_synth\": 0.15}, \"shift_um\": 0.03, \"target_analogue\": \"NGC 7023\"}",
+    "origin": "synthetic",
+    "sha256": "86e54938fca62f5018d8955e80273a1917aecfe2a5eb0d4198c26ed57191da4f",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/observations/ngc7023_like_synth.csv"
+  },
+  "observations/orion_bar_like_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "orion_bar_like_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "{\"ground_truth_weights\": {\"pah_cation_compact_synth\": 0.45, \"pah_open_edge_synth\": 0.35, \"pah_neutral_compact_synth\": 0.2}, \"shift_um\": 0.04, \"target_analogue\": \"Orion Bar\"}",
+    "origin": "synthetic",
+    "sha256": "656514a6b6dad999d93aeeafd4cd99de8ff5d335781f411b0f125d40287d0ee3",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/observations/orion_bar_like_synth.csv"
+  },
+  "references/non_pah_silicate_distractor_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "non_pah_silicate_distractor_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "63ad4ba8a27cbd78c99e28b86697b5cfdc7a9f67fa5d3e24a6c5a8de311b0546",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/non_pah_silicate_distractor_synth.csv"
+  },
+  "references/pah_aliphatic_sidegroup_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "pah_aliphatic_sidegroup_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "833b35176f871b756f8611b5b23877c071a84c42145cb57e075dc083421b7965",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/pah_aliphatic_sidegroup_synth.csv"
+  },
+  "references/pah_cation_compact_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "pah_cation_compact_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "733dd5f7833e0f3c43a306be2adf4f28558e17ee71d0454377fdbba28e29b1c6",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/pah_cation_compact_synth.csv"
+  },
+  "references/pah_large_circum_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "pah_large_circum_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "c7f335e517505cdc35b803ce7eb6ce0c6bde5227e40dbd5f386fec6e022538c4",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/pah_large_circum_synth.csv"
+  },
+  "references/pah_neutral_compact_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "pah_neutral_compact_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "362fb560b67690b1173babbadd40d795b3758927789f2f6caf1e79807d846d0f",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/pah_neutral_compact_synth.csv"
+  },
+  "references/pah_open_edge_synth.csv": {
+    "citation": "Synthetic PAH profiles constructed from Tielens 2008 (ARA&A 46, 289) & Peeters et al. 2002 (A&A 390, 1089)",
+    "dataset_id": "pah_open_edge_synth",
+    "downloaded_utc": "2026-12-13T16:28:03.168526+00:00",
+    "license": "CC0-1.0 / MIT (Synthetic)",
+    "notes": "Synthetic template spectrum.",
+    "origin": "synthetic",
+    "sha256": "d324b3e9753fc8a085cdb42066ebedc53e675468175cb5e747d75a7b05e7c99f",
+    "source_name": "AstroDust-Spec Bundled Synthetic Sample",
+    "url": "bundled://astrodust_spec/data/references/pah_open_edge_synth.csv"
+  }
+}

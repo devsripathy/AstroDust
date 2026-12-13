@@ -1,0 +1,60 @@
+{
+  "regime": "pah_emission",
+  "citation": "Tielens 2008, ARA&A 46, 289; Peeters et al. 2002, A&A 390, 1089",
+  "bands": [
+    {
+      "name": "aromatic_ch_stretch",
+      "center_um": 3.29,
+      "window_um": [3.20, 3.36],
+      "description": "Aromatic C-H stretching mode (dominant in small/neutral PAHs)"
+    },
+    {
+      "name": "aliphatic_ch_stretch",
+      "center_um": 3.40,
+      "window_um": [3.37, 3.55],
+      "description": "Aliphatic C-H sidegroup/superhydrogenated stretch"
+    },
+    {
+      "name": "aromatic_cc_6p2",
+      "center_um": 6.22,
+      "window_um": [6.10, 6.40],
+      "description": "Aromatic C-C stretching vibration (enhanced in PAH cations)"
+    },
+    {
+      "name": "aromatic_cc_7p7_complex",
+      "center_um": 7.70,
+      "window_um": [7.40, 8.05],
+      "description": "Blended C-C stretch and C-H in-plane bend (7.6/7.8 um components)"
+    },
+    {
+      "name": "aromatic_ch_in_plane_8p6",
+      "center_um": 8.60,
+      "window_um": [8.40, 8.85],
+      "description": "C-H in-plane bending mode (enhanced in large/ionized PAHs)"
+    },
+    {
+      "name": "aromatic_ch_oop_solo_11p2",
+      "center_um": 11.23,
+      "window_um": [11.00, 11.45],
+      "description": "Out-of-plane C-H bending (solo CH, neutral/compact edges)"
+    },
+    {
+      "name": "aromatic_ch_oop_duo_12p0",
+      "center_um": 12.00,
+      "window_um": [11.80, 12.25],
+      "description": "Out-of-plane C-H bending (duo CH)"
+    },
+    {
+      "name": "aromatic_ch_oop_trio_12p7",
+      "center_um": 12.74,
+      "window_um": [12.50, 13.00],
+      "description": "Out-of-plane C-H bending (duo/trio CH, open/bay edges)"
+    },
+    {
+      "name": "aromatic_ch_oop_quartet_13p6",
+      "center_um": 13.55,
+      "window_um": [13.30, 13.85],
+      "description": "Out-of-plane C-H bending (quartet CH)"
+    }
+  ]
+}

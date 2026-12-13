@@ -16,9 +16,16 @@ See [docs/METHODOLOGY.md](docs/METHODOLOGY.md) and [docs/LIMITATIONS.md](docs/LI
 
 ```bash
 python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
 .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
+
+> **Proxy-only workaround:** If your environment sits behind an HTTPS inspection proxy where `pip`'s isolated build subprocess cannot reach PyPI certificates, pre-install build tools and disable build isolation:
+> ```bash
+> pip install setuptools wheel
+> pip install --no-build-isolation -e ".[dev]"
+> ```
 
 ## Quick Verification
 

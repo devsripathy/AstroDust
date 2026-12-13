@@ -85,8 +85,14 @@ Every matcher implements a common interface returning a structured `MatchResult`
 
 1. **Direct Vector Metrics (vectorised):** Cosine similarity, Pearson correlation, and Spectral Angle Mapper ($\text{SAM} = \arccos(\hat{u}\cdot\hat{v})$) on preprocessed, masked, common-grid spectra.
 2. **Peak-Set Matching:** Optimal one-to-one assignment between observed and reference peak lists via the Hungarian algorithm (`linear_sum_assignment`) within a physical position tolerance, weighted by band intensity and penalised for unmatched strong reference or observed bands.
-3. **Shift- and Broadening-Tolerant Matching:** Joint search over global shift $\Delta x \in [-\Delta_{\max}, +\Delta_{\max}]$ and Gaussian/Lorentzian broadening kernel width $\sigma_b$, returning the maximum penalised similarity:
-   $$S_{\text{adj}} = \max_{\Delta x, \sigma_b}\left[ S\big(y_{\text{obs}},\, (K_{\sigma_b} * y_{\text{ref}})(\cdot - \Delta x)\big) - \lambda_{\text{shift}} \left(\frac{\Delta x}{\Delta_{\text{scale}}}\right)^2 \right].$$
+3. **Shift- and Broadening-Tolerant Matching:** Joint search over global shift $\Delta x \in [-\Delta_{\max}, +\Delta_{\max}]$ and Gaussian/Lorentzian broadening kernel width $\sigma_b \in \Sigma_{\text{grid}}$, returning the maximum penalised similarity:
+   $$S_{\text{adj}} = \max_{\Delta x,\, \sigma_b}\left[ S\!\left(y_{\text{obs}},\, (K_{\sigma_b} * y_{\text{ref}})(\cdot - \Delta x)\right) - \lambda_{\text{shift}} \left(\frac{\Delta x}{\Delta_{\text{scale}}}\right)^2 - \lambda_{\text{broad}} \left(\frac{\sigma_b}{\sigma_{\text{scale}}}\right)^2 \right].$$
+   Here:
+   - $S(\cdot,\cdot)$ is the base aligned similarity (cosine similarity by default, or Pearson correlation);
+   - $K_{\sigma_b}$ is an area-normalised Gaussian (default) or Lorentzian convolution kernel of width $\sigma_b$ ($\mu\text{m}$ or $\text{cm}^{-1}$);
+   - $\Delta_{\max}$ bounds the maximum allowed physical shift (default $0.25\ \mu\text{m}$ for mid-IR PAH emission, preventing cross-band misassignment such as aligning $6.2\ \mu\text{m}$ onto $7.7\ \mu\text{m}$);
+   - $\Delta_{\text{scale}}$ (default $0.10\ \mu\text{m}$) and $\sigma_{\text{scale}}$ (default $0.10\ \mu\text{m}$) set the characteristic anharmonic shift and broadening scales;
+   - $\lambda_{\text{shift}} \ge 0$ (default $0.05$) and $\lambda_{\text{broad}} \ge 0$ (default $0.02$) penalise excessive shifts and excessive smoothing so an exact unshifted match always strictly outranks an artificially shifted or over-broadened match of equal raw overlap. Both the unpenalised overlap $S_{\text{raw}}$ and penalised score $S_{\text{adj}}$, along with $(\Delta x^*, \sigma_b^*)$, are reported.
 4. **Constrained Dynamic Time Warping (DTW):** DTW constrained by a Sakoe-Chiba band so local anharmonic shifts are accommodated without unphysical cross-band warping (e.g., warping $6.2\ \mu\text{m}$ onto $7.7\ \mu\text{m}$ is forbidden).
 5. **Mixture Decomposition:** Non-Negative Least Squares with $L_1$ sparsity ($\min_{w \ge 0} \|y_{\text{obs}} - R w\|_2^2 + \alpha \|w\|_1$) to model astronomical PAH emission as a superposition of neutral/ionised library constituents, with block/residual bootstrap confidence intervals on weights $w_i$ and an optional Bayesian `emcee` posterior sampler.
 6. **Experimental Learned Embedding (Baseline Only):** A lightweight 1D convolutional/autoencoder embedding cosine baseline, explicitly flagged `experimental=True` and never used as the sole arbiter.
@@ -101,9 +107,22 @@ We encode canonical mid-IR PAH vibrational windows—aromatic C–H stretch ($\s
 
 ### 6.1 Null Distributions and False-Discovery Control
 
-Raw similarity scores depend strongly on band density, spectral coverage, and continuum residuals. To calibrate them:
-- For each observation, we generate a null ensemble $H_0$ via three complementary null generators: (a) **block-shuffled spectra**, (b) **randomly band-shifted reference spectra** (beyond physical anharmonic bounds), and (c) **synthetic random spectra matched in peak count, width distribution, and total power**.
-- An empirical one-sided $p$-value is computed with the Phipson–Smyth finite-sample correction:
+Raw similarity scores depend strongly on band density, spectral coverage, and continuum residuals. Because no single randomisation captures all sources of spurious similarity, we construct the null ensemble $H_0$ from **three complementary null generators**, each targeting a distinct false-match mechanism:
+
+1. **Block-Shuffled Null (`block_shuffle`):** Partitions the spectrum into contiguous blocks of width $\sim$ typical band FWHM and randomly permutes the blocks.
+   - *Preserves:* marginal flux distribution, local channel-to-channel autocorrelation, continuum/noise texture, and total spectral power.
+   - *Destroys:* global vibrational band positions.
+   - *Reason:* Tests whether the observed match exceeds chance alignment of spectra that share the same smoothness and amplitude statistics (naive element-wise shuffling destroys autocorrelation and produces unrealistically low null scores for smooth curves).
+2. **Random Band-Shift Null (`random_shift`):** Shifts candidate reference spectra (or detected band sets) by large random offsets $\Delta x_{\text{null}}$ drawn outside the physical anharmonic window (circularly wrapped or bounded inside the observed domain).
+   - *Preserves:* exact laboratory band shapes, relative band-to-band spacing, and peak intensities of real molecules.
+   - *Destroys:* physical functional-group wavelength alignment with the astronomical bands.
+   - *Reason:* Controls for coincidental overlap between broad multi-band templates and dense emission spectra, directly testing whether alignment at the physical PAH wavelengths matters.
+3. **Peak-Statistics-Matched Synthetic Null (`synthetic_peaks`):** Generates random multi-peak spectra matching the reference library's empirical peak count, FWHM distribution, amplitude distribution, and noise floor, placed at random valid positions across the spectral range.
+   - *Preserves:* band sparsity/density, feature widths, and total integrated energy.
+   - *Destroys:* chemically correlated vibrational patterns.
+   - *Reason:* Controls for score inflation caused by broad or peak-dense templates (which can achieve high cosine/NNLS overlap purely by covering a large fraction of the spectral axis).
+
+An empirical one-sided $p$-value is computed against the null ensemble with the Phipson–Smyth finite-sample correction:
   $$p = \frac{1 + \#\{s_{\text{null}} \ge s_{\text{obs}}\}}{1 + N_{\text{null}}}.$$
 - Across a reference library of size $M$, $p$-values are adjusted using **Benjamini–Hochberg FDR** to yield $q$-values, and calibration quality is quantified via reliability diagrams and Expected Calibration Error (ECE).
 
