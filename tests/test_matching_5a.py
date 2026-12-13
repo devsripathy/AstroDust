@@ -132,3 +132,12 @@ def test_shift_broaden_net_of_savgol_denoising_and_grid_recovery() -> None:
     self_top = m_comp.match(target, refs)[0]
     assert self_top.shift == pytest.approx(0.0)
     assert self_top.broadening == pytest.approx(0.0)
+    n_expected = int(self_top.details["n_shifts"]) * int(self_top.details["n_broadenings"])
+    assert self_top.details["n_grid_points"] == n_expected
+
+    # 4. A7: Wavelet denoising history raises informative error when account_for_denoising=True
+    q_wav = DenoiseStep(method="wavelet", n_mc=5).apply(q_raw)
+    with pytest.raises(ValueError, match="cannot linearly compensate"):
+        m_comp.match(q_wav, refs)
+    res_wav_uncomp = m_uncomp.match(q_wav, refs)
+    assert res_wav_uncomp[0].details["denoise_compensated"] is False

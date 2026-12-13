@@ -68,16 +68,17 @@ def _shift_matrix(
     return out
 
 
-def _detect_savgol_from_history(query: Spectrum) -> tuple[int, int] | None:
-    """Inspect ``query.processing_history`` to check if Savitzky-Golay denoising was applied."""
+def _detect_denoise_from_history(query: Spectrum) -> tuple[str | None, tuple[int, int] | None]:
+    """Inspect ``query.processing_history`` for an active denoising step."""
     for entry in reversed(query.processing_history):
         if entry.get("step") == "denoise" and entry.get("enabled"):
-            if entry.get("chosen_method") == "savgol":
+            chosen = str(entry.get("chosen_method", ""))
+            if chosen == "savgol":
                 win = int(entry.get("savgol_window", 7))
                 poly = int(entry.get("savgol_polyorder", 3))
-                return win, poly
-            return None
-    return None
+                return "savgol", (win, poly)
+            return chosen or "unknown", None
+    return None, None
 
 
 class ShiftBroadenMatcher:
@@ -141,11 +142,19 @@ class ShiftBroadenMatcher:
         n_steps = int(round(self.shift_max / max(step, 1e-9)))
         shifts = np.linspace(-n_steps * step, n_steps * step, 2 * n_steps + 1)
 
-        sg_params = (
-            self.savgol_params_override
-            if self.savgol_params_override is not None
-            else (_detect_savgol_from_history(query) if self.account_for_denoising else None)
-        )
+        if self.savgol_params_override is not None:
+            sg_params: tuple[int, int] | None = self.savgol_params_override
+        elif self.account_for_denoising:
+            den_method, sg_params = _detect_denoise_from_history(query)
+            if den_method is not None and den_method != "savgol":
+                raise ValueError(
+                    f"ShiftBroadenMatcher cannot linearly compensate for nonlinear {den_method!r} "
+                    "denoising in query.processing_history. Set "
+                    "preprocess.denoise.skip_for_matching=true, use 'savgol', or set "
+                    "account_for_denoising=False."
+                )
+        else:
+            sg_params = None
 
         q_vec = np.where(common_mask, q_flux, 0.0)
         if self.base_metric == "pearson":
@@ -212,6 +221,7 @@ class ShiftBroadenMatcher:
                 best_shift[improved] = float(sh)
                 best_broad[improved] = b
 
+        n_grid_points = len(self.broaden_grid) * int(shifts.size)
         order = np.argsort(-best_pen_score, kind="mergesort")
         results: list[MatchResult] = []
         for rank_idx, idx in enumerate(order, start=1):
@@ -237,6 +247,9 @@ class ShiftBroadenMatcher:
                     details={
                         "denoise_compensated": sg_params is not None,
                         "savgol_params": list(sg_params) if sg_params is not None else None,
+                        "n_grid_points": n_grid_points,
+                        "n_shifts": int(shifts.size),
+                        "n_broadenings": len(self.broaden_grid),
                     },
                 )
             )
