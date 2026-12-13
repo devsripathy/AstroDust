@@ -1,0 +1,91 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "astrodust-spec"
+version = "0.1.0"
+description = "Calibrated, falsifiable infrared spectral matching for astrochemical PAHs, dust, and ices."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "AstroDust-Spec Contributors"}
+]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.1",
+    "astropy>=6.0",
+    "lmfit>=1.2",
+    "scikit-learn>=1.3",
+    "matplotlib>=3.8",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+wavelet = ["PyWavelets>=1.5"]
+bayes = ["emcee>=3.1"]
+astro = ["astroquery>=0.4.7"]
+ml = ["torch>=2.1"]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "types-PyYAML>=6.0",
+]
+all = ["astrodust-spec[wavelet,bayes,astro,dev]"]
+
+[project.scripts]
+astrodust = "astrodust_spec.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+astrodust_spec = ["data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+markers = [
+    "network: tests requiring external network access (skipped offline by default)",
+    "slow: computationally intensive benchmark tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unused_configs = true
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = [
+    "astropy.*",
+    "lmfit.*",
+    "scipy.*",
+    "sklearn.*",
+    "matplotlib.*",
+    "pywt.*",
+    "emcee.*",
+    "astroquery.*",
+]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["src/astrodust_spec"]
+branch = true
+omit = ["src/astrodust_spec/cli.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

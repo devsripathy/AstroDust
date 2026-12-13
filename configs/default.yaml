@@ -1,0 +1,60 @@
+# Default AstroDust-Spec configuration (PAH mid-IR emission regime)
+regime: pah_emission
+spectral_kind: emission
+seed: 42
+
+grid:
+  axis_unit: um
+  min_value: 3.0
+  max_value: 20.0
+  num_points: 1701
+  flux_unit: "W / (m2 * um)"
+
+literature_targets:
+  - NGC 7023
+  - Orion Bar
+
+preprocess:
+  mask_file: configs/masks_jwst_spitzer.yaml
+  resample:
+    enabled: true
+    method: conservative
+  baseline:
+    enabled: true
+    method: arpls
+    lam: 1.0e5
+    tol: 1.0e-6
+    max_iter: 100
+  denoise:
+    enabled: true
+    method: auto_benchmark   # chooses savgol vs wavelet by SNR-vs-distortion
+    savgol_window: 11
+    savgol_polyorder: 3
+  normalize:
+    enabled: true
+    method: area
+
+peaks:
+  min_snr: 3.0
+  methods: [find_peaks, second_derivative, cwt]
+  deconvolve:
+    profile: voigt
+    selection_criterion: bic
+    max_components: 4
+
+matching:
+  metrics: [cosine, pearson, sam, peak_hungarian, shift_broaden, dtw, nnls_mixture]
+  shift_max_um: 0.25
+  shift_penalty: 0.5
+  broaden_grid_um: [0.0, 0.02, 0.05, 0.10, 0.15]
+  dtw_sakoe_chiba_radius: 12
+  fg_prior_weight: 0.10
+
+calibration:
+  n_null: 500
+  null_methods: [block_shuffle, random_shift, synthetic_peaks]
+  fdr_alpha: 0.05
+
+outputs:
+  dir: outputs/default_run
+  save_manifest: true
