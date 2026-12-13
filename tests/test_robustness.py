@@ -254,3 +254,48 @@ def test_robustness_yaml_config_loads() -> None:
     assert data["runner"]["n_seeds"] >= 100
     assert "white_noise" in data["sweeps"]
     assert "resolution" in data["sweeps"]
+
+
+@pytest.mark.parametrize(
+    ("pert", "levels"),
+    [
+        ("pink_noise", (20.0, 5.0)),
+        ("resolution", (300.0, 100.0)),
+        ("wavelength_offset", (0.0, 0.15)),
+        ("nonlinear_drift", (0.0, 0.20)),
+        ("baseline_drift", (0.0, 1.5)),
+        ("missing_windows", (0.0, 0.40)),
+        ("library_scaling", (6.0, 12.0)),
+    ],
+)
+def test_runner_all_perturbation_modes_and_validation_guards(
+    pert: str, levels: tuple[float, ...]
+) -> None:
+    raw_lib = load_bundled_sample_library()
+    resampler = ResampleStep(min_value=3.0, max_value=20.0, num_points=250)
+    lib = [resampler.apply(s) for s in raw_lib]
+    for s in lib:
+        s.metadata["resolving_power"] = 3000.0
+
+    cfg = RobustnessSweepConfig(
+        perturbation=pert,  # type: ignore[arg-type]
+        levels=levels,
+        n_seeds=3,
+        base_seed=7,
+        n_null=9,
+        n_workers=1,
+        n_bootstrap_ci=20,
+    )
+    rep = run_robustness_sweep(lib, [VectorMatcher("cosine")], cfg, target_indices=[0, 1])
+    assert len(rep.records) == 6
+    assert len(rep.summaries) == 2
+
+    with pytest.raises(ValueError, match="n_seeds"):
+        run_robustness_sweep(
+            lib,
+            [VectorMatcher("cosine")],
+            RobustnessSweepConfig(perturbation="white_noise", levels=(10.0,), n_seeds=0),
+        )
+    with pytest.raises(ValueError, match="No summary rows"):
+        identify_breaking_point(rep.summaries, method="missing_method", perturbation=pert)
+
