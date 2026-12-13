@@ -187,3 +187,19 @@ def test_deconvolve_bundled_pah_spectrum_and_errors() -> None:
         detect_peaks(s3, methods=())
     with pytest.raises(ValueError, match="No candidate peaks"):
         deconvolve_spectrum(s3, detected_peaks=[])
+
+
+def test_misspecification_bic_oversplitting() -> None:
+    """Confirm BIC falsely selects K>=2 when line shape is misspecified."""
+    x = np.linspace(5.4, 7.0, 161)
+    clean_gauss = _gauss_area(x, 6.22, 0.18, 0.40)
+    y = clean_gauss + np.random.default_rng(7).normal(0.0, 0.012, size=x.size)
+    fit_lor = deconvolve_window(
+        x,
+        y,
+        uncertainty=np.full_like(x, 0.012),
+        profile="lorentzian",
+        criterion="bic",
+        max_components=2,
+    )
+    assert fit_lor.selected_k >= 2

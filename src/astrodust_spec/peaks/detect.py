@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from typing import Literal
 
@@ -199,7 +200,18 @@ def detect_peaks(
     min_agreement: float = 0.0,
     noise_window_size: int = 31,
 ) -> list[Peak]:
-    """Run multiple peak detectors and merge detections with cross-method agreement."""
+    """Run multiple peak detectors and merge detections with cross-method agreement.
+
+    Definitions used across detection diagnostics and benchmarks:
+        SNR: Per-peak signal-to-noise ratio ``amplitude / local_noise``, where
+            ``amplitude`` is the continuum-subtracted peak height above zero and
+            ``local_noise`` is the sliding-window MAD estimate of centered second
+            differences (``estimate_local_noise_mad``), floored by ``spectrum.uncertainty``
+            when provided.
+        FPR (False Positive Rate / False Discovery Proportion): Fraction of detected
+            peaks in a spectrum that do not fall within ``tol`` of any ground-truth
+            peak center, i.e., ``FP / max(TP + FP, 1)``.
+    """
     if not methods:
         raise ValueError("At least one detection method must be specified.")
     for m in methods:
@@ -255,7 +267,9 @@ def detect_peaks(
         pos = float(x[best_idx])
         snr = amp / max(float(local_noise[best_idx]), 1e-12)
 
-        widths_pts, _, left_ips, right_ips = peak_widths(y, [best_idx], rel_height=0.5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            widths_pts, _, left_ips, right_ips = peak_widths(y, [best_idx], rel_height=0.5)
         fwhm = max(float(widths_pts[0]) * dx, dx)
         lo_i = max(0, int(np.floor(left_ips[0])) - 2)
         hi_i = min(x.size, int(np.ceil(right_ips[0])) + 3)

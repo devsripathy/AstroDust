@@ -110,12 +110,34 @@ def denoise_wavelet(
     *,
     wavelet: str = "haar",
     level: int = 3,
+    transform: Literal["dwt", "swt"] = "dwt",
     require_pywt: bool = False,
 ) -> FloatArray:
-    """Soft-threshold wavelet denoiser using optional PyWavelets or pure-NumPy Haar fallback."""
+    """Soft-threshold DWT or translation-invariant SWT wavelet denoiser."""
     y = np.asarray(flux, dtype=np.float64)
     try:
         import pywt
+
+        if transform == "swt":
+            eff_level = max(1, level)
+            mult = 2**eff_level
+            rem = y.size % mult
+            pad = (mult - rem) if rem != 0 else 0
+            y_pad = np.pad(y, (0, pad), mode="reflect") if pad > 0 else y
+            max_lvl = pywt.swt_max_level(y_pad.size)
+            eff_level = max(1, min(eff_level, max_lvl if max_lvl > 0 else 1))
+            coeffs_swt = pywt.swt(y_pad, wavelet, level=eff_level)
+            # swt returns [(cA_n, cD_n), ..., (cA_1, cD_1)]
+            finest = coeffs_swt[-1][1]
+            mad = float(np.median(np.abs(finest - np.median(finest))))
+            sigma = mad / 0.67448975 if mad > 0 else float(np.std(finest))
+            thresh = sigma * float(np.sqrt(2.0 * np.log(max(y.size, 2))))
+            new_swt = [
+                (ca, pywt.threshold(cd, thresh, mode="soft"))
+                for ca, cd in coeffs_swt
+            ]
+            rec = np.asarray(pywt.iswt(new_swt, wavelet)[: y.size], dtype=np.float64)
+            return rec
 
         max_lvl = pywt.dwt_max_level(y.size, pywt.Wavelet(wavelet).dec_len)
         eff_level = max(1, min(level, max_lvl))
@@ -130,10 +152,10 @@ def denoise_wavelet(
         )
         return rec
     except ImportError as exc:
-        if require_pywt or wavelet.lower() != "haar":
+        if require_pywt or wavelet.lower() != "haar" or transform == "swt":
             raise ImportError(
-                f"PyWavelets is required for wavelet={wavelet!r} (or require_pywt=True). "
-                "Install optional extra: pip install 'astrodust-spec[wavelet]' or use 'haar'."
+                f"PyWavelets is required for wavelet={wavelet!r}, transform={transform!r}. "
+                "Install optional extra: pip install 'astrodust-spec[wavelet]' or use DWT 'haar'."
             ) from exc
         return _haar_dwt_denoise_1d(y, level=level)
 
@@ -174,6 +196,7 @@ def benchmark_denoisers(
     savgol_polyorder: int = 3,
     wavelet: str = "haar",
     wavelet_level: int = 3,
+    wavelet_transform: Literal["dwt", "swt"] = "dwt",
     noise_sigma: float = 0.04,
     max_height_distortion_pct: float = 10.0,
     max_width_broadening_pct: float = 20.0,
@@ -218,7 +241,12 @@ def benchmark_denoisers(
                     noisy, window_length=savgol_window, polyorder=savgol_polyorder
                 )
             else:
-                den = denoise_wavelet(noisy, wavelet=wavelet, level=wavelet_level)
+                den = denoise_wavelet(
+                    noisy,
+                    wavelet=wavelet,
+                    level=wavelet_level,
+                    transform=wavelet_transform,
+                )
 
             out_noise = float(np.std(den[quiet_mask]))
             out_snr = float(np.max(den)) / max(out_noise, 1e-12)
@@ -261,6 +289,7 @@ class DenoiseStep:
         savgol_polyorder: int = 3,
         wavelet: str = "haar",
         wavelet_level: int = 3,
+        wavelet_transform: Literal["dwt", "swt"] = "dwt",
         max_height_distortion_pct: float = 10.0,
         max_width_broadening_pct: float = 20.0,
         uncertainty_mode: Literal["analytic", "mc"] = "analytic",
@@ -272,6 +301,7 @@ class DenoiseStep:
         self.savgol_polyorder = int(savgol_polyorder)
         self.wavelet = wavelet
         self.wavelet_level = int(wavelet_level)
+        self.wavelet_transform: Literal["dwt", "swt"] = wavelet_transform
         self.max_height_distortion_pct = float(max_height_distortion_pct)
         self.max_width_broadening_pct = float(max_width_broadening_pct)
         self.uncertainty_mode: Literal["analytic", "mc"] = uncertainty_mode
@@ -296,6 +326,7 @@ class DenoiseStep:
                 savgol_polyorder=self.savgol_polyorder,
                 wavelet=self.wavelet,
                 wavelet_level=self.wavelet_level,
+                wavelet_transform=self.wavelet_transform,
                 max_height_distortion_pct=self.max_height_distortion_pct,
                 max_width_broadening_pct=self.max_width_broadening_pct,
                 seed=42,
@@ -346,7 +377,10 @@ class DenoiseStep:
                 )
         else:
             new_flux = denoise_wavelet(
-                spectrum.flux, wavelet=self.wavelet, level=self.wavelet_level
+                spectrum.flux,
+                wavelet=self.wavelet,
+                level=self.wavelet_level,
+                transform=self.wavelet_transform,
             )
             if spectrum.uncertainty is not None:
                 gen = rng or np.random.default_rng(0)
@@ -354,7 +388,10 @@ class DenoiseStep:
                 for k in range(self.n_mc):
                     y_mc = spectrum.flux + gen.normal(0.0, spectrum.uncertainty)
                     draws[k] = denoise_wavelet(
-                        y_mc, wavelet=self.wavelet, level=self.wavelet_level
+                        y_mc,
+                        wavelet=self.wavelet,
+                        level=self.wavelet_level,
+                        transform=self.wavelet_transform,
                     )
                 new_unc = np.asarray(np.std(draws, axis=0, ddof=1), dtype=np.float64)
 
@@ -392,6 +429,7 @@ class DenoiseStep:
             "savgol_polyorder": self.savgol_polyorder,
             "wavelet": self.wavelet,
             "wavelet_level": self.wavelet_level,
+            "wavelet_transform": self.wavelet_transform,
             "max_height_distortion_pct": self.max_height_distortion_pct,
             "max_width_broadening_pct": self.max_width_broadening_pct,
             "uncertainty_mode": self.uncertainty_mode,
@@ -406,6 +444,7 @@ class DenoiseStep:
             savgol_polyorder=int(data.get("savgol_polyorder", 3)),
             wavelet=str(data.get("wavelet", "haar")),
             wavelet_level=int(data.get("wavelet_level", 3)),
+            wavelet_transform=data.get("wavelet_transform", "dwt"),
             max_height_distortion_pct=float(data.get("max_height_distortion_pct", 10.0)),
             max_width_broadening_pct=float(data.get("max_width_broadening_pct", 20.0)),
             uncertainty_mode=data.get("uncertainty_mode", "analytic"),

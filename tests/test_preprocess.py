@@ -208,6 +208,13 @@ def test_denoise_pywavelets_sym4_benchmark() -> None:
     assert w_sym4.snr_gain > 2.0
     assert w_sym4.passed_distortion_gate  # sym4 passes both height <=10% and width <=20%
 
+    bench_swt = benchmark_denoisers(
+        seed=42, wavelet="sym4", wavelet_level=3, wavelet_transform="swt"
+    )
+    w_swt = [b for b in bench_swt if b.method == "wavelet"][0]
+    assert w_swt.snr_gain > 2.5
+    assert w_swt.position_bias_um < w_sym4.position_bias_um  # SWT eliminates shift bias
+
 
 def test_mask_normalize_and_composable_pipeline(tmp_path: Path) -> None:
     windows = load_mask_windows("configs/masks_jwst_spitzer.yaml")
