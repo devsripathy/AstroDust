@@ -25,7 +25,7 @@ class Matcher(Protocol):
     def match(
         self,
         query: Spectrum,
-        library: Sequence[Spectrum],
+        library: Sequence[Spectrum] | ReferenceLibraryCache,
     ) -> list[MatchResult]:
         """Rank all spectra in ``library`` against ``query`` and return MatchResults."""
 

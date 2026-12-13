@@ -78,6 +78,7 @@ module = [
     "pywt.*",
     "emcee.*",
     "astroquery.*",
+    "torch.*",
 ]
 ignore_missing_imports = true
 
