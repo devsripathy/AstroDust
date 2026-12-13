@@ -8,7 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from sklearn.metrics import roc_auc_score
 
+from astrodust_spec.evaluation.calibration import calibrated_ece
 from astrodust_spec.io.sample_data import load_bundled_sample_library
 from astrodust_spec.matching.peak_set import PeakSetMatcher
 from astrodust_spec.matching.shift_broaden import ShiftBroadenMatcher
@@ -298,4 +300,36 @@ def test_runner_all_perturbation_modes_and_validation_guards(
         )
     with pytest.raises(ValueError, match="No summary rows"):
         identify_breaking_point(rep.summaries, method="missing_method", perturbation=pert)
+
+
+def test_calibrated_ece_shift_diagnostics_and_isomer_distractor_gap() -> None:
+    rng = np.random.default_rng(123)
+    sc = np.concatenate([rng.normal(0.75, 0.15, 120), rng.normal(0.55, 0.15, 120)])
+    lb = np.array([1] * 120 + [0] * 120)
+    ece = calibrated_ece(sc, lb, n_bins=5, test_frac=0.3, seed=0)
+    assert 0.0 < ece < 0.25
+    assert roc_auc_score(lb, sc) == pytest.approx(1.0 - roc_auc_score(lb, -sc))
+
+    lib = [
+        ResampleStep(min_value=3.0, max_value=20.0, num_points=250).apply(s)
+        for s in load_bundled_sample_library()
+    ]
+    sb = ShiftBroadenMatcher(shift_max=0.20, broaden_grid=(0.0, 0.05))
+    rep_shift = run_robustness_sweep(
+        lib,
+        [sb],
+        RobustnessSweepConfig(
+            perturbation="wavelength_offset",
+            levels=(0.0, 0.15),
+            n_seeds=6,
+            n_null=19,
+            near_isomer_distractors=12,
+        ),
+        target_indices=[0, 1],
+    )
+    assert rep_shift.summaries[1].med_abs_shift_um >= 0.05
+    assert "delta_um" in sb.match(lib[0], lib)[0].details
+    assert "prior_penalty" in sb.match(lib[0], lib)[0].details
+    assert len(rep_shift.breaking_points) == 1
+    assert hasattr(rep_shift.breaking_points[0], "stab_breaking_level")
 
