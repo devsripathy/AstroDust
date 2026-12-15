@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 
 from astrodust_spec.config import load_config
+from astrodust_spec.evaluation.calibration import check_multiplicity_feasibility
 from astrodust_spec.manifest import build_manifest, set_global_seed
 
 
@@ -53,6 +55,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cfg = load_config(args.config)
     set_global_seed(cfg.seed)
+    n_null_cfg = int(cfg.calibration.get("n_null", 2000))
+    n_refs_cfg = int(cfg.calibration.get("n_references", 6))
+    fdr_method_cfg = str(cfg.calibration.get("fdr_method", "by"))
+    fdr_alpha_cfg = float(cfg.calibration.get("fdr_alpha", 0.05))
+    if fdr_method_cfg in ("by", "bh"):
+        feas = check_multiplicity_feasibility(
+            n_refs_cfg,
+            n_null_cfg,
+            fdr_method=fdr_method_cfg,  # type: ignore[arg-type]
+            alpha=fdr_alpha_cfg,
+        )
+        if not feas.is_feasible and feas.warning_message:
+            warnings.warn(feas.warning_message, UserWarning, stacklevel=1)
+            print(f"[astrodust][warning] {feas.warning_message}", file=sys.stderr)
+
     out_dir = Path(cfg.outputs.get("dir", "outputs"))
     if cfg.outputs.get("save_manifest", True):
         manifest = build_manifest(
