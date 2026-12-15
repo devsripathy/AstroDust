@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.stats import kstest
 
+from astrodust_spec.cli import main as cli_main
 from astrodust_spec.evaluation import (
     ScoreProbabilityCalibrator,
     benjamini_hochberg,
     benjamini_yekutieli,
     build_null_score_distribution,
     calibrate_match_results,
+    check_multiplicity_feasibility,
     compute_calibration_metrics,
     compute_fg_consistency,
+    compute_top1_margin_test,
     empirical_p_value,
     generate_block_shuffle_null,
+    gpd_tail_p_value,
+    max_stat_adjusted_p_values,
 )
 from astrodust_spec.io import load_bundled_observations, load_bundled_sample_library
 from astrodust_spec.matching import (
@@ -167,13 +174,13 @@ def test_calibrate_match_results_with_fg_prior_and_null_comparison() -> None:
             raw_res,
             sb,
             null_method=nm,  # type: ignore[arg-type]
-            n_null=200,
+            n_null=300,
             fdr_method="by",
             seed=1001,
         )
         cal_by_method[nm] = cal
         top = cal[0]
-        assert top.p_value is not None and top.p_value >= 1.0 / 201.0
+        assert top.p_value is not None and top.p_value >= 1.0 / 301.0
         assert top.q_value is not None
         assert top.fg_consistency is not None
         assert "p_value_raw" in top.details and "p_value_prior" in top.details
@@ -216,3 +223,77 @@ def test_null_with_pipeline_general_matcher_and_platt_calibrator() -> None:
     )
     preds = platt.predict_proba([0.1, 0.9])
     assert preds[0] < 0.5 < preds[1]
+
+
+def test_multiplicity_feasibility_and_cli_warning(tmp_path: Path) -> None:
+    feas_bad = check_multiplicity_feasibility(30, 300, fdr_method="by", alpha=0.05)
+    assert not feas_bad.is_feasible
+    assert feas_bad.required_n_null >= 2395
+    assert feas_bad.warning_message is not None
+
+    feas_ok = check_multiplicity_feasibility(30, feas_bad.required_n_null, fdr_method="by")
+    assert feas_ok.is_feasible
+    assert feas_ok.warning_message is None
+
+    refs = load_bundled_sample_library()
+    vec = VectorMatcher("cosine", include_band_diagnostics=False)
+    res = vec.match(refs[2], refs)
+    with pytest.warns(UserWarning, match="Multiplicity feasibility failure"):
+        cal = calibrate_match_results(
+            refs[2], refs, res, vec, null_method="block_shuffle", n_null=50, fdr_method="by"
+        )
+    assert cal[0].details["multiplicity_feasible"] is False
+    assert cal[0].details["required_n_null"] > 50
+
+    cfg_path = tmp_path / "unfeasible.yaml"
+    out_dir = tmp_path / "out"
+    cfg_path.write_text(
+        f"calibration:\n  n_references: 50\n  n_null: 200\n  fdr_method: by\n  fdr_alpha: 0.05\n"
+        f"outputs:\n  dir: {out_dir.as_posix()}\n  save_manifest: false\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(UserWarning, match="Multiplicity feasibility failure"):
+        rc = cli_main(["match", "--config", str(cfg_path)])
+    assert rc == 0
+
+
+def test_gpd_tail_and_max_stat_adjusted_p_values() -> None:
+    rng = np.random.default_rng(77)
+    nulls = rng.beta(2.0, 8.0, size=400)
+    obs = float(np.max(nulls)) + 0.08
+    p_emp = empirical_p_value(obs, nulls)
+    p_gpd = gpd_tail_p_value(obs, nulls)
+    assert 1e-12 <= p_gpd <= p_emp
+
+    mat = rng.uniform(0.0, 0.7, size=(199, 6))
+    obs_vec = np.array([0.85, 0.50, 0.40, 0.30, 0.20, 0.10])
+    p_max = max_stat_adjusted_p_values(obs_vec, mat)
+    assert p_max.shape == (6,)
+    assert p_max[0] == pytest.approx(1.0 / 200.0)
+    assert np.all(np.diff(p_max) >= -1e-15)
+
+
+def test_top1_vs_top2_margin_test() -> None:
+    refs = load_bundled_sample_library()
+    target = refs[2]
+    # Ambiguous near-identical copy + tiny perturbation under noise
+    rng = np.random.default_rng(99)
+    near_copy = Spectrum(
+        axis=target.axis.copy(),
+        flux=np.clip(target.flux * 0.995 + 0.002, 0.0, None),
+        name="near_copy",
+    )
+    noisy_q = Spectrum(
+        axis=target.axis.copy(),
+        flux=target.flux + rng.normal(0.0, 0.05 * float(np.max(target.flux)), target.flux.size),
+        name="noisy_q",
+    )
+    amb = compute_top1_margin_test(noisy_q, target, near_copy, n_boot=150, seed=42)
+    assert amb.is_ambiguous
+    assert amb.p_value_margin > 0.05
+
+    distinct = refs[0]  # silicate distractor
+    clear = compute_top1_margin_test(noisy_q, target, distinct, n_boot=150, seed=42)
+    assert not clear.is_ambiguous
+    assert clear.margin > 0.2
+    assert clear.p_value_margin <= 0.05
