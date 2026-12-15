@@ -15,6 +15,7 @@ from astrodust_spec.evaluation import (
     benjamini_yekutieli,
     build_null_score_distribution,
     calibrate_match_results,
+    calibrated_ece,
     check_multiplicity_feasibility,
     compute_calibration_metrics,
     compute_fg_consistency,
@@ -31,7 +32,7 @@ from astrodust_spec.matching import (
     ShiftBroadenMatcher,
     VectorMatcher,
 )
-from astrodust_spec.preprocess import BaselineStep, PreprocessPipeline, ResampleStep
+from astrodust_spec.preprocess import BaselineStep, DenoiseStep, PreprocessPipeline, ResampleStep
 from astrodust_spec.types import Spectrum
 
 
@@ -297,3 +298,88 @@ def test_top1_vs_top2_margin_test() -> None:
     assert not clear.is_ambiguous
     assert clear.margin > 0.2
     assert clear.p_value_margin <= 0.05
+
+    # Exact ties and short arrays yield is_ambiguous=True, p_value_margin=1.0
+    tie = compute_top1_margin_test(target, target, target, n_boot=50)
+    assert tie.is_ambiguous and tie.margin == pytest.approx(0.0) and tie.p_value_margin == 1.0
+    short = Spectrum(axis=np.arange(6, dtype=float), flux=np.ones(6), name="short")
+    assert compute_top1_margin_test(short, short, short, n_boot=50).is_ambiguous
+
+    # Matcher-specific scoring: Pearson VectorMatcher, SAM, ShiftBroadenMatcher + penalties, PeakSet
+    pear = VectorMatcher("pearson", include_band_diagnostics=False)
+    sam_m = VectorMatcher("sam", include_band_diagnostics=False)
+    res_p = compute_top1_margin_test(noisy_q, target, distinct, matcher=pear, n_boot=80)
+    res_s = compute_top1_margin_test(noisy_q, target, distinct, matcher=sam_m, n_boot=80)
+    assert not res_p.is_ambiguous and not res_s.is_ambiguous
+
+    pipe_sg = PreprocessPipeline(
+        [DenoiseStep(method="savgol", savgol_window=5, savgol_polyorder=2)]
+    )
+    q_sg = pipe_sg.run(noisy_q, seed=42)
+    sb_pear = ShiftBroadenMatcher(shift_max=0.05, broaden_grid=(0.0, 0.03), base_metric="pearson")
+    res_sb = compute_top1_margin_test(
+        q_sg,
+        target,
+        distinct,
+        shift1=0.01,
+        broaden1=0.02,
+        penalty1=0.001,
+        penalty2=0.02,
+        matcher=sb_pear,
+        n_boot=80,
+    )
+    assert not res_sb.is_ambiguous
+
+    pk_res = compute_top1_margin_test(
+        noisy_q, target, distinct, matcher=PeakSetMatcher(), n_boot=30, seed=42
+    )
+    assert pk_res.score1 >= pk_res.score2
+
+
+def test_calibration_edge_cases_and_error_guards() -> None:
+    assert check_multiplicity_feasibility(10, 200, fdr_method="bh", alpha=0.05).is_feasible
+    for bad_kwargs in (
+        {"n_references": 0, "n_null": 10},
+        {"n_references": 5, "n_null": 0},
+        {"n_references": 5, "n_null": 10, "alpha": 0.0},
+        {"n_references": 5, "n_null": 10, "fdr_method": "invalid"},
+    ):
+        with pytest.raises(ValueError):
+            check_multiplicity_feasibility(**bad_kwargs)  # type: ignore[arg-type]
+
+    # GPD edge cases: tiny n_null, ties, constant array, n_ge >= 10 fallback, empty array
+    tiny_null = np.array([0.1, 0.2, 0.3, 0.4, 0.5])
+    assert gpd_tail_p_value(0.8, tiny_null) == pytest.approx(1.0 / 6.0)
+    ties_null = np.full(40, 0.5)
+    assert gpd_tail_p_value(0.7, ties_null) == pytest.approx(1.0 / 41.0)
+    beta_null = np.linspace(0.0, 0.8, 100)
+    assert gpd_tail_p_value(0.2, beta_null) == pytest.approx(empirical_p_value(0.2, beta_null))
+    with pytest.raises(ValueError):
+        gpd_tail_p_value(0.5, np.array([]))
+    with pytest.raises(ValueError):
+        empirical_p_value(0.5, np.array([]))
+    with pytest.raises(ValueError):
+        max_stat_adjusted_p_values([0.5, 0.4], np.ones((10, 3)))
+
+    assert benjamini_hochberg([]).size == 0
+    assert benjamini_yekutieli([]).size == 0
+    assert calibrated_ece([0.1, 0.9], [0, 1]) == 0.0
+    assert calibrated_ece([0.1, 0.2, 0.3, 0.4], [1, 1, 1, 1]) == 0.0
+    with pytest.raises(ValueError):
+        calibrated_ece([0.1, 0.2, 0.3, 0.4], [0, 0, 1, 1], test_frac=1.0)
+    with pytest.raises(ValueError):
+        ScoreProbabilityCalibrator(method="bad")  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError):
+        ScoreProbabilityCalibrator(method="isotonic").predict_proba([0.5])
+    with pytest.raises(RuntimeError):
+        ScoreProbabilityCalibrator(method="platt").predict_proba([0.5])
+
+    # Run calibrate_match_results with tail_method='gpd' and coarse shift_step check
+    refs = load_bundled_sample_library()
+    vec = VectorMatcher("cosine", include_band_diagnostics=False)
+    res_gpd = calibrate_match_results(
+        refs[2], refs, vec.match(refs[2], refs), vec, null_method="block_shuffle",
+        n_null=60, tail_method="gpd", fdr_method="bh",
+    )
+    assert res_gpd[0].details["tail_method"] == "gpd"
+    assert res_gpd[0].p_value is not None and res_gpd[0].p_value >= 1e-12

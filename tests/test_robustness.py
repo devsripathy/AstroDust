@@ -15,7 +15,7 @@ from astrodust_spec.io.sample_data import load_bundled_sample_library
 from astrodust_spec.matching.peak_set import PeakSetMatcher
 from astrodust_spec.matching.shift_broaden import ShiftBroadenMatcher
 from astrodust_spec.matching.vector import VectorMatcher
-from astrodust_spec.preprocess.resample import ResampleStep
+from astrodust_spec.preprocess import BaselineStep, DenoiseStep, PreprocessPipeline, ResampleStep
 from astrodust_spec.robustness import (
     RobustnessSweepConfig,
     add_baseline_drift,
@@ -332,4 +332,29 @@ def test_calibrated_ece_shift_diagnostics_and_isomer_distractor_gap() -> None:
     assert "prior_penalty" in sb.match(lib[0], lib)[0].details
     assert len(rep_shift.breaking_points) == 1
     assert hasattr(rep_shift.breaking_points[0], "stab_breaking_level")
+    assert hasattr(rep_shift.breaking_points[0], "relative_breaking_level")
+
+    # Pipeline-on baseline_drift test: arPLS + SavGol rescues cosine accuracy on sloped continuum
+    pipe_arpls = PreprocessPipeline(
+        [
+            BaselineStep(method="arpls", params={"lam": 1e6}, uncertainty_mode="analytic"),
+            DenoiseStep(method="savgol", savgol_window=7, savgol_polyorder=3),
+        ]
+    )
+    rep_pipe = run_robustness_sweep(
+        lib,
+        [VectorMatcher("cosine", include_band_diagnostics=False)],
+        RobustnessSweepConfig(
+            perturbation="baseline_drift",
+            levels=(0.0, 2.0),
+            n_seeds=6,
+            n_null=19,
+            n_workers=1,
+        ),
+        target_indices=[0, 1],
+        preprocess_pipeline=pipe_arpls,
+    )
+    row1 = rep_pipe.summaries[1]
+    assert row1.top1_mean >= 0.80
+    assert row1.null_fpr_pre_ci95_low <= row1.null_fpr_pre_ci95_high
 
