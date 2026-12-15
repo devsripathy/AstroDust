@@ -265,7 +265,7 @@ def _batch_score_shift_broaden(
     """Exact vectorised evaluation of ShiftBroadenMatcher maximum over all (shift, broad) points."""
     dx = float(np.median(np.diff(axis)))
     is_uniform = bool(np.allclose(np.diff(axis), dx, rtol=1e-4, atol=1e-9))
-    step = float(matcher.shift_step) if matcher.shift_step is not None else dx
+    step = matcher.effective_shift_step(dx)
     n_steps = int(round(matcher.shift_max / max(step, 1e-9)))
     shifts = np.linspace(-n_steps * step, n_steps * step, 2 * n_steps + 1)
 

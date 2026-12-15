@@ -106,6 +106,7 @@ class ShiftBroadenMatcher:
         base_metric: Literal["cosine", "pearson"] = "cosine",
         account_for_denoising: bool = True,
         savgol_params_override: tuple[int, int] | None = None,
+        margin_testing: bool = True,
     ) -> None:
         self.shift_max = float(shift_max)
         self.shift_step = shift_step
@@ -118,6 +119,13 @@ class ShiftBroadenMatcher:
         self.base_metric: Literal["cosine", "pearson"] = base_metric
         self.account_for_denoising = account_for_denoising
         self.savgol_params_override = savgol_params_override
+        self.margin_testing = bool(margin_testing)
+
+    def effective_shift_step(self, dx: float) -> float:
+        """Return effective shift grid spacing (``<= 0.01 um`` when ``margin_testing=True``)."""
+        if self.shift_step is not None:
+            return float(self.shift_step)
+        return min(float(dx), 0.01) if self.margin_testing else float(dx)
 
     def match(
         self,
@@ -138,7 +146,7 @@ class ShiftBroadenMatcher:
 
         dx = float(np.median(np.diff(axis)))
         is_uniform = bool(np.allclose(np.diff(axis), dx, rtol=1e-4, atol=1e-9))
-        step = float(self.shift_step) if self.shift_step is not None else dx
+        step = self.effective_shift_step(dx)
         n_steps = int(round(self.shift_max / max(step, 1e-9)))
         shifts = np.linspace(-n_steps * step, n_steps * step, 2 * n_steps + 1)
 
@@ -256,6 +264,8 @@ class ShiftBroadenMatcher:
                         "n_grid_points": n_grid_points,
                         "n_shifts": int(shifts.size),
                         "n_broadenings": len(self.broaden_grid),
+                        "shift_step_um": float(step),
+                        "margin_testing": self.margin_testing,
                     },
                 )
             )
