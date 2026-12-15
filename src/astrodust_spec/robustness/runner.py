@@ -23,6 +23,7 @@ from astrodust_spec.evaluation.null_models import (
     generate_null_spectra,
 )
 from astrodust_spec.matching.base import Matcher, ReferenceLibraryCache
+from astrodust_spec.preprocess.pipeline import PreprocessPipeline
 from astrodust_spec.robustness.perturbations import (
     add_baseline_drift,
     add_pink_noise,
@@ -57,6 +58,7 @@ class RobustnessSweepConfig:
     top_k: int = 3
     breaking_point_threshold: float = 0.70
     stab_threshold: float = 0.50
+    relative_drop_fraction: float = 0.85
     fdr_alpha: float = 0.05
     n_null: int = 99
     null_method: NullMethod = "block_shuffle"
@@ -117,6 +119,8 @@ class RobustnessSummaryRow:
     roc_auc_ci95_low: float = 0.0
     roc_auc_ci95_high: float = 1.0
     null_fpr_pre_05: float = 0.0
+    null_fpr_pre_ci95_low: float = 0.0
+    null_fpr_pre_ci95_high: float = 0.0
     med_abs_shift_um: float = 0.0
     med_broadening_um: float = 0.0
 
@@ -134,6 +138,8 @@ class BreakingPoint:
     stab_breaking_level: float | None = None
     stab_threshold: float = 0.50
     baseline_stab: float = 1.0
+    relative_breaking_level: float | None = None
+    relative_drop_fraction: float = 0.85
 
 
 @dataclass
@@ -245,12 +251,15 @@ def _run_single_trial(args: tuple[Any, ...]) -> RobustnessTrialRecord:
         null_matrix,
         ref_to_col,
         origin_label,
+        preprocess_pipeline,
     ) = args
 
     t_seed = derive_trial_seed(base_seed, perturbation, level, trial_id)
     rng = np.random.default_rng(t_seed)
 
     q_pert = _apply_perturbation(target_spec, perturbation, level, rng)
+    if preprocess_pipeline is not None:
+        q_pert = preprocess_pipeline.run(q_pert, seed=t_seed)
     ranked = matcher.match(q_pert, cache_or_lib)
     rank_pos = next(
         (r.rank for r in ranked if r.reference_name == target_spec.name),
@@ -318,21 +327,27 @@ def identify_breaking_point(
     perturbation: str,
     threshold: float = 0.70,
     stab_threshold: float = 0.50,
+    relative_drop_fraction: float = 0.85,
 ) -> BreakingPoint:
-    """Identify breaking points for top-1 CI95 upper < threshold and stab < stab_threshold."""
+    """Identify absolute, stability, and relative top-1 breaking points."""
     rows = [s for s in summaries if s.method == method and s.perturbation == perturbation]
     if not rows:
         raise ValueError(f"No summary rows for ({method!r}, {perturbation!r}).")
 
     baseline_top1 = rows[0].top1_mean
+    baseline_lo = rows[0].top1_ci95_low
     baseline_stab = rows[0].score_stability_mean
+    rel_cutoff = min(relative_drop_fraction * baseline_top1, baseline_lo)
     breaking_lvl: float | None = None
     stab_breaking_lvl: float | None = None
-    for row in rows:
+    rel_breaking_lvl: float | None = None
+    for idx, row in enumerate(rows):
         if breaking_lvl is None and row.top1_ci95_high < threshold:
             breaking_lvl = row.level
         if stab_breaking_lvl is None and row.score_stability_mean < stab_threshold:
             stab_breaking_lvl = row.level
+        if idx > 0 and rel_breaking_lvl is None and row.top1_ci95_high < rel_cutoff - 1e-12:
+            rel_breaking_lvl = row.level
 
     return BreakingPoint(
         method=method,
@@ -343,9 +358,12 @@ def identify_breaking_point(
         stab_breaking_level=stab_breaking_lvl,
         stab_threshold=stab_threshold,
         baseline_stab=baseline_stab,
+        relative_breaking_level=rel_breaking_lvl,
+        relative_drop_fraction=relative_drop_fraction,
         definition=(
-            f"top1_break: first level with top1_ci95_high < {threshold:.2f}; "
-            f"stab_break: first level with score_stability_mean < {stab_threshold:.2f}."
+            f"top1_break: top1_ci95_high < {threshold:.2f}; "
+            f"rel_break: top1_ci95_high < {relative_drop_fraction:.2f}*base & base_lo; "
+            f"stab_break: score_stability_mean < {stab_threshold:.2f}."
         ),
     )
 
@@ -356,6 +374,7 @@ def run_robustness_sweep(
     config: RobustnessSweepConfig,
     *,
     target_indices: Sequence[int] | None = None,
+    preprocess_pipeline: PreprocessPipeline | None = None,
 ) -> RobustnessReport:
     """Execute a deterministic, seeded, parallelized robustness perturbation sweep."""
     if config.n_seeds < 1:
@@ -393,15 +412,18 @@ def run_robustness_sweep(
     )
 
     report = RobustnessReport()
-    base_cache = ReferenceLibraryCache(eff_library)
+    base_cache = ReferenceLibraryCache(
+        eff_library, pipeline=preprocess_pipeline, seed=config.base_seed
+    )
     base_cache.get_matrix()
     base_cache.get_peaks()
 
     for matcher in matchers:
         # Unperturbed baseline scores for score-stability measurement
         base_scores: dict[str, float] = {}
+        proc_refs = base_cache.get_processed()
         for idx in pool_idx:
-            t_s = eff_library[idx]
+            t_s = proc_refs[idx]
             b_res = next(r for r in matcher.match(t_s, base_cache) if r.reference_name == t_s.name)
             base_scores[t_s.name] = float(b_res.calibrated_score)
 
@@ -412,7 +434,9 @@ def run_robustness_sweep(
                     target_size=int(level),
                     seed=config.base_seed + int(level),
                 )
-                lvl_cache = ReferenceLibraryCache(lvl_lib)
+                lvl_cache = ReferenceLibraryCache(
+                    lvl_lib, pipeline=preprocess_pipeline, seed=config.base_seed
+                )
                 lvl_cache.get_matrix()
                 lvl_cache.get_peaks()
             else:
@@ -447,6 +471,8 @@ def run_robustness_sweep(
                         )
                     )
                     q_ref_pert = _apply_perturbation(t_s, config.perturbation, level, rng_null_p)
+                    if preprocess_pipeline is not None:
+                        q_ref_pert = preprocess_pipeline.run(q_ref_pert, seed=config.base_seed)
                     ndist = build_null_score_distribution(
                         q_ref_pert,
                         lvl_cache,
@@ -478,6 +504,7 @@ def run_robustness_sweep(
                         null_mats[t_spec.name],
                         ref_to_col,
                         origin_label,
+                        preprocess_pipeline,
                     )
                 )
 
@@ -521,6 +548,9 @@ def run_robustness_sweep(
                 seed=derive_trial_seed(config.base_seed + 88888, config.perturbation, level, 0),
             )
 
+            pre_fpr_vals = [float(r.null_false_positive_pre) for r in trial_records]
+            pre_lo, pre_hi = _bootstrap_ci95(pre_fpr_vals, boot_rng, config.n_bootstrap_ci)
+
             report.summaries.append(
                 RobustnessSummaryRow(
                     method=matcher.name,
@@ -542,9 +572,9 @@ def run_robustness_sweep(
                     ece=ece_val,
                     score_stability_mean=float(np.mean([r.score_stability for r in trial_records])),
                     null_fpr_05=float(np.mean([r.null_false_positive for r in trial_records])),
-                    null_fpr_pre_05=float(
-                        np.mean([r.null_false_positive_pre for r in trial_records])
-                    ),
+                    null_fpr_pre_05=float(np.mean(pre_fpr_vals)),
+                    null_fpr_pre_ci95_low=pre_lo,
+                    null_fpr_pre_ci95_high=pre_hi,
                     med_abs_shift_um=float(np.median(np.abs([r.shift_um for r in trial_records]))),
                     med_broadening_um=float(np.median([r.broadening_um for r in trial_records])),
                     data_origin_label=origin_label,
@@ -557,6 +587,7 @@ def run_robustness_sweep(
             perturbation=config.perturbation,
             threshold=config.breaking_point_threshold,
             stab_threshold=config.stab_threshold,
+            relative_drop_fraction=config.relative_drop_fraction,
         )
         report.breaking_points.append(bp)
 
