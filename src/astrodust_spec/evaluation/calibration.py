@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.ndimage import gaussian_filter1d
+from scipy.stats import genpareto
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 
@@ -23,6 +27,242 @@ from astrodust_spec.preprocess.pipeline import PreprocessPipeline
 from astrodust_spec.types import FloatArray, MatchResult, Spectrum
 
 FDRMethod = Literal["by", "bh"]
+TailMethod = Literal["empirical", "gpd"]
+
+
+@dataclass(frozen=True)
+class MultiplicityFeasibilityResult:
+    """Checks whether ``n_null`` permits any rank-1 rejection under BH/BY FDR."""
+
+    n_references: int
+    n_null: int
+    fdr_method: FDRMethod
+    alpha: float
+    p_min: float
+    rank1_threshold: float
+    required_n_null: int
+    is_feasible: bool
+    warning_message: str | None
+
+
+def check_multiplicity_feasibility(
+    n_references: int,
+    n_null: int,
+    *,
+    fdr_method: FDRMethod = "by",
+    alpha: float = 0.05,
+) -> MultiplicityFeasibilityResult:
+    """Check whether ``p_min = 1 / (1 + n_null)`` can reach rank-1 BH/BY threshold.
+
+    Under Benjamini-Yekutieli on ``M`` references, rank-1 rejection requires
+    ``p_(1) <= alpha / (M * H_M)`` where ``H_M = sum_{j=1}^M 1/j``. If
+    ``p_min = 1 / (1 + n_null)`` exceeds that threshold, **zero** rejections are
+    mathematically possible regardless of signal strength.
+    """
+    if n_references < 1:
+        raise ValueError("n_references must be at least 1.")
+    if n_null < 1:
+        raise ValueError("n_null must be at least 1.")
+    if not (0.0 < alpha <= 1.0):
+        raise ValueError("alpha must be in (0, 1].")
+    if fdr_method not in ("by", "bh"):
+        raise ValueError(f"Unsupported fdr_method: {fdr_method!r}")
+
+    p_min = 1.0 / (1.0 + n_null)
+    if fdr_method == "by":
+        h_m = float(np.sum(1.0 / np.arange(1, n_references + 1, dtype=np.float64)))
+        threshold = alpha / (n_references * h_m)
+    else:
+        threshold = alpha / n_references
+
+    required_n_null = max(1, math.ceil(1.0 / threshold) - 1)
+    is_feasible = bool(n_null >= required_n_null)
+    warn_msg: str | None = None
+    if not is_feasible:
+        warn_msg = (
+            f"Multiplicity feasibility failure: under {fdr_method.upper()} for M={n_references} "
+            f"references at alpha={alpha:.3g}, p_min={p_min:.4g} (n_null={n_null}) exceeds the "
+            f"rank-1 rejection threshold {threshold:.4g}. Increase n_null >= {required_n_null}, "
+            "or use GPD tail extrapolation / max-statistic null."
+        )
+
+    return MultiplicityFeasibilityResult(
+        n_references=n_references,
+        n_null=n_null,
+        fdr_method=fdr_method,
+        alpha=alpha,
+        p_min=p_min,
+        rank1_threshold=threshold,
+        required_n_null=required_n_null,
+        is_feasible=is_feasible,
+        warning_message=warn_msg,
+    )
+
+
+def gpd_tail_p_value(
+    observed_score: float,
+    null_scores: NDArray[np.float64],
+    *,
+    tail_fraction: float = 0.10,
+    min_exceedances: int = 15,
+    discrete_switch: int = 10,
+) -> float:
+    """Empirical p-value with Knijnenburg GPD tail approximation for rare extremes."""
+    arr = np.sort(np.asarray(null_scores, dtype=np.float64))
+    n = arr.size
+    if n < 1:
+        raise ValueError("null_scores must contain at least 1 sample.")
+    n_ge = int(np.sum(arr >= observed_score))
+    if n_ge >= discrete_switch or n < min_exceedances + 2:
+        return float((1 + n_ge) / (1 + n))
+
+    k = min(n - 1, max(min_exceedances, int(round(tail_fraction * n))))
+    thresh = float(arr[-(k + 1)])
+    exceedances = arr[-k:] - thresh
+    exceedances = exceedances[exceedances > 0.0]
+    if exceedances.size < 8 or observed_score <= thresh:
+        return float((1 + n_ge) / (1 + n))
+
+    try:
+        shape, _loc, scale = genpareto.fit(exceedances, floc=0.0)
+        if not np.isfinite(scale) or scale <= 1e-12:
+            return float((1 + n_ge) / (1 + n))
+        sf = float(genpareto.sf(observed_score - thresh, shape, loc=0.0, scale=scale))
+        if not np.isfinite(sf):
+            return float((1 + n_ge) / (1 + n))
+        p_gpd = (k / float(n)) * max(sf, 1e-12)
+        return float(np.clip(p_gpd, 1e-12, float((1 + n_ge) / (1 + n))))
+    except Exception:
+        return float((1 + n_ge) / (1 + n))
+
+
+def max_stat_adjusted_p_values(
+    observed_scores: Sequence[float] | NDArray[np.float64],
+    null_matrix: NDArray[np.float64],
+) -> FloatArray:
+    """Westfall-Young single-step max-statistic FWER/FDR adjusted p-values."""
+    obs = np.asarray(observed_scores, dtype=np.float64)
+    mat = np.asarray(null_matrix, dtype=np.float64)
+    if mat.ndim != 2 or mat.shape[0] < 1 or mat.shape[1] != obs.size:
+        raise ValueError(
+            f"Expected null_matrix shape (N_null, {obs.size}), got {mat.shape}."
+        )
+    max_null = np.max(mat, axis=1)
+    n = max_null.size
+    return np.array(
+        [(1 + int(np.sum(max_null >= float(s)))) / (1 + n) for s in obs],
+        dtype=np.float64,
+    )
+
+
+@dataclass(frozen=True)
+class Top1MarginResult:
+    """Block-bootstrap discrimination test between Top-1 and Top-2 candidates."""
+
+    top1_name: str
+    top2_name: str
+    score1: float
+    score2: float
+    margin: float
+    margin_ci95_low: float
+    margin_ci95_high: float
+    p_value_margin: float
+    is_ambiguous: bool
+
+
+def _transform_ref_for_margin(
+    axis: NDArray[np.float64],
+    flux: NDArray[np.float64],
+    shift_um: float,
+    broaden_um: float,
+) -> FloatArray:
+    out = np.asarray(flux, dtype=np.float64)
+    if broaden_um > 1e-9:
+        dx = max(float(np.median(np.abs(np.diff(axis)))), 1e-9)
+        sigma_px = (broaden_um / 2.3548200450309493) / dx
+        if sigma_px > 1e-3:
+            out = gaussian_filter1d(out, sigma=sigma_px, mode="constant", cval=0.0)
+    if abs(shift_um) > 1e-12:
+        out = np.interp(axis - shift_um, axis, out, left=0.0, right=0.0)
+    return out
+
+
+def compute_top1_margin_test(
+    query: Spectrum,
+    top1_ref: Spectrum,
+    top2_ref: Spectrum,
+    *,
+    shift1: float = 0.0,
+    broaden1: float = 0.0,
+    shift2: float = 0.0,
+    broaden2: float = 0.0,
+    score1_override: float | None = None,
+    score2_override: float | None = None,
+    n_boot: int = 300,
+    block_size: int = 8,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> Top1MarginResult:
+    """Test whether Top-1 meaningfully outperforms Top-2 via block-bootstrap cosine margin."""
+    axis = query.axis
+    r1_raw, m1 = align_spectrum_to_grid(top1_ref, axis)
+    r2_raw, m2 = align_spectrum_to_grid(top2_ref, axis)
+    q_mask = query.mask if query.mask is not None else np.ones(axis.size, dtype=bool)
+    mask = q_mask & m1 & m2
+
+    q_v = np.asarray(query.flux[mask], dtype=np.float64)
+    r1_v = _transform_ref_for_margin(axis, r1_raw, shift1, broaden1)[mask]
+    r2_v = _transform_ref_for_margin(axis, r2_raw, shift2, broaden2)[mask]
+
+    def _cos(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+        na = max(float(np.linalg.norm(a)), 1e-15)
+        nb = max(float(np.linalg.norm(b)), 1e-15)
+        return float(np.dot(a, b) / (na * nb))
+
+    s1 = float(score1_override) if score1_override is not None else _cos(q_v, r1_v)
+    s2 = float(score2_override) if score2_override is not None else _cos(q_v, r2_v)
+    obs_margin = float(s1 - s2)
+
+    n = q_v.size
+    if n < 8 or obs_margin <= 0.0:
+        return Top1MarginResult(
+            top1_name=top1_ref.name,
+            top2_name=top2_ref.name,
+            score1=s1,
+            score2=s2,
+            margin=obs_margin,
+            margin_ci95_low=obs_margin,
+            margin_ci95_high=obs_margin,
+            p_value_margin=1.0,
+            is_ambiguous=True,
+        )
+
+    b_len = min(max(1, block_size), max(1, n // 4))
+    n_blocks = max(1, n - b_len + 1)
+    k_blocks = max(1, math.ceil(n / b_len))
+    rng = np.random.default_rng(seed)
+
+    deltas = np.empty(n_boot, dtype=np.float64)
+    for b in range(n_boot):
+        starts = rng.integers(0, n_blocks, size=k_blocks)
+        idx = np.concatenate([np.arange(st, st + b_len) for st in starts])[:n]
+        qb = q_v[idx]
+        deltas[b] = _cos(qb, r1_v[idx]) - _cos(qb, r2_v[idx])
+
+    lo, hi = np.percentile(deltas, [2.5, 97.5])
+    p_margin = float((1 + int(np.sum(deltas <= 0.0))) / (1 + n_boot))
+    ambiguous = bool(p_margin > alpha or lo <= 0.0)
+    return Top1MarginResult(
+        top1_name=top1_ref.name,
+        top2_name=top2_ref.name,
+        score1=s1,
+        score2=s2,
+        margin=obs_margin,
+        margin_ci95_low=float(lo),
+        margin_ci95_high=float(hi),
+        p_value_margin=p_margin,
+        is_ambiguous=ambiguous,
+    )
 
 
 def empirical_p_value(
@@ -274,6 +514,7 @@ def calibrate_match_results(
     preprocess_pipeline: PreprocessPipeline | None = None,
     seed: int = 1001,
     null_dist: NullDistribution | None = None,
+    tail_method: TailMethod = "empirical",
 ) -> list[MatchResult]:
     """Populate per-reference empirical p-values, BH/BY q-values, and FG prior diagnostics.
 
@@ -287,6 +528,8 @@ def calibrate_match_results(
     """
     if fdr_method not in ("by", "bh"):
         raise ValueError(f"Unsupported fdr_method: {fdr_method!r}")
+    if tail_method not in ("empirical", "gpd"):
+        raise ValueError(f"Unsupported tail_method: {tail_method!r}")
 
     cache = (
         library
@@ -306,6 +549,12 @@ def calibrate_match_results(
             seed=seed,
         )
     )
+    feasibility = check_multiplicity_feasibility(
+        max(1, len(results)), dist.n_null, fdr_method=fdr_method, alpha=fdr_alpha
+    )
+    if not feasibility.is_feasible and tail_method == "empirical" and feasibility.warning_message:
+        warnings.warn(feasibility.warning_message, UserWarning, stacklevel=2)
+
     name_to_col = {name: i for i, name in enumerate(dist.reference_names)}
     ref_map = {s.name: s for s in cache.get_processed()}
     fg_table = load_functional_group_table()
@@ -318,12 +567,20 @@ def calibrate_match_results(
     for res in results:
         col = name_to_col[res.reference_name]
         null_col = dist.scores[:, col]
-        p_raw = empirical_p_value(res.calibrated_score, null_col)
+        p_raw = (
+            gpd_tail_p_value(res.calibrated_score, null_col)
+            if tail_method == "gpd"
+            else empirical_p_value(res.calibrated_score, null_col)
+        )
         fg_val = compute_fg_consistency(query, ref_map[res.reference_name], fg_table=fg_table)
         # Adjust relative to centered FG prior (fg_val - 0.5): boosts aligned, penalizes mismatch
         adj = fg_prior_weight * (fg_val - 0.5)
         score_prior = res.calibrated_score + adj
-        p_prior = empirical_p_value(score_prior, null_col)
+        p_prior = (
+            gpd_tail_p_value(score_prior, null_col)
+            if tail_method == "gpd"
+            else empirical_p_value(score_prior, null_col)
+        )
 
         p_raw_list.append(p_raw)
         p_prior_list.append(p_prior)
@@ -338,14 +595,36 @@ def calibrate_match_results(
     q_selected_raw = q_by_raw if fdr_method == "by" else q_bh_raw
     q_selected_prior = q_by_prior if fdr_method == "by" else q_bh_prior
 
+    margin_res: Top1MarginResult | None = None
+    if len(results) >= 2:
+        sorted_res = sorted(results, key=lambda r: r.rank)
+        r1, r2 = sorted_res[0], sorted_res[1]
+        margin_res = compute_top1_margin_test(
+            query,
+            ref_map[r1.reference_name],
+            ref_map[r2.reference_name],
+            shift1=r1.shift,
+            broaden1=r1.broadening,
+            shift2=r2.shift,
+            broaden2=r2.broadening,
+            score1_override=r1.calibrated_score,
+            score2_override=r2.calibrated_score,
+            alpha=fdr_alpha,
+            seed=seed,
+        )
+
     updated: list[MatchResult] = []
     for idx, res in enumerate(results):
         det = dict(res.details)
         det.update(
             {
                 "null_method": dist.method,
+                "tail_method": tail_method,
                 "n_null": dist.n_null,
-                "min_achievable_p": 1.0 / (1.0 + dist.n_null),
+                "min_achievable_p": feasibility.p_min,
+                "multiplicity_feasible": feasibility.is_feasible,
+                "required_n_null": feasibility.required_n_null,
+                "multiplicity_warning": feasibility.warning_message,
                 "fdr_method_default": fdr_method,
                 "fdr_alpha": fdr_alpha,
                 "p_value_raw": p_raw_list[idx],
@@ -359,6 +638,14 @@ def calibrate_match_results(
                 "decision_prior": bool(q_selected_prior[idx] <= fdr_alpha),
             }
         )
+        if res.rank == 1 and margin_res is not None:
+            det.update(
+                {
+                    "top1_vs_top2_margin": margin_res.margin,
+                    "top1_vs_top2_p": margin_res.p_value_margin,
+                    "top1_vs_top2_ambiguous": margin_res.is_ambiguous,
+                }
+            )
         updated.append(
             MatchResult(
                 reference_name=res.reference_name,
