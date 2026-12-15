@@ -11,6 +11,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter1d
+from scipy.signal import savgol_filter
 from scipy.stats import genpareto
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
@@ -187,6 +188,25 @@ def _transform_ref_for_margin(
     return out
 
 
+def _score_pair_metric(
+    a: NDArray[np.float64],
+    b: NDArray[np.float64],
+    metric: Literal["cosine", "pearson", "sam"],
+) -> float:
+    if metric == "pearson":
+        ac = a - float(np.mean(a))
+        bc = b - float(np.mean(b))
+        na = max(float(np.linalg.norm(ac)), 1e-15)
+        nb = max(float(np.linalg.norm(bc)), 1e-15)
+        return float(np.dot(ac, bc) / (na * nb))
+    na = max(float(np.linalg.norm(a)), 1e-15)
+    nb = max(float(np.linalg.norm(b)), 1e-15)
+    cos_v = float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))
+    if metric == "sam":
+        return float(1.0 - np.arccos(cos_v) / np.pi)
+    return cos_v
+
+
 def compute_top1_margin_test(
     query: Spectrum,
     top1_ref: Spectrum,
@@ -196,31 +216,89 @@ def compute_top1_margin_test(
     broaden1: float = 0.0,
     shift2: float = 0.0,
     broaden2: float = 0.0,
+    penalty1: float = 0.0,
+    penalty2: float = 0.0,
     score1_override: float | None = None,
     score2_override: float | None = None,
+    metric: Literal["cosine", "pearson", "sam", "matcher"] = "cosine",
+    matcher: Matcher | None = None,
     n_boot: int = 300,
     block_size: int = 8,
     alpha: float = 0.05,
     seed: int = 42,
 ) -> Top1MarginResult:
-    """Test whether Top-1 meaningfully outperforms Top-2 via block-bootstrap cosine margin."""
+    """Test whether Top-1 meaningfully outperforms Top-2 using the matcher's own score."""
+    eff_metric: Literal["cosine", "pearson", "sam", "matcher"] = metric
+    sg_params: tuple[int, int] | None = None
+    if matcher is not None:
+        base_attr = getattr(matcher, "base_metric", None)
+        vec_attr = getattr(matcher, "metric", None)
+        if base_attr in ("cosine", "pearson"):
+            eff_metric = base_attr
+            if getattr(matcher, "account_for_denoising", False):
+                for entry in reversed(query.processing_history):
+                    if entry.get("step") == "denoise" and entry.get("enabled"):
+                        if str(entry.get("chosen_method", "")) == "savgol":
+                            sg_params = (
+                                int(entry.get("savgol_window", 7)),
+                                int(entry.get("savgol_polyorder", 3)),
+                            )
+                        break
+        elif vec_attr in ("cosine", "pearson", "sam"):
+            eff_metric = vec_attr
+        else:
+            eff_metric = "matcher"
+
     axis = query.axis
     r1_raw, m1 = align_spectrum_to_grid(top1_ref, axis)
     r2_raw, m2 = align_spectrum_to_grid(top2_ref, axis)
     q_mask = query.mask if query.mask is not None else np.ones(axis.size, dtype=bool)
     mask = q_mask & m1 & m2
 
+    def _apply_sg(arr: NDArray[np.float64]) -> FloatArray:
+        if sg_params is None:
+            return np.asarray(arr, dtype=np.float64)
+        win, poly = sg_params
+        ew = min(win, arr.size if arr.size % 2 == 1 else arr.size - 1)
+        if ew <= poly:
+            return np.asarray(arr, dtype=np.float64)
+        return np.asarray(
+            savgol_filter(arr, window_length=ew, polyorder=poly, mode="interp"),
+            dtype=np.float64,
+        )
+
+    r1_full = _apply_sg(_transform_ref_for_margin(axis, r1_raw, shift1, broaden1))
+    r2_full = _apply_sg(_transform_ref_for_margin(axis, r2_raw, shift2, broaden2))
     q_v = np.asarray(query.flux[mask], dtype=np.float64)
-    r1_v = _transform_ref_for_margin(axis, r1_raw, shift1, broaden1)[mask]
-    r2_v = _transform_ref_for_margin(axis, r2_raw, shift2, broaden2)[mask]
+    r1_v = r1_full[mask]
+    r2_v = r2_full[mask]
 
-    def _cos(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
-        na = max(float(np.linalg.norm(a)), 1e-15)
-        nb = max(float(np.linalg.norm(b)), 1e-15)
-        return float(np.dot(a, b) / (na * nb))
-
-    s1 = float(score1_override) if score1_override is not None else _cos(q_v, r1_v)
-    s2 = float(score2_override) if score2_override is not None else _cos(q_v, r2_v)
+    if eff_metric == "matcher" and matcher is not None:
+        raw_pair = matcher.match(query, [top1_ref, top2_ref])
+        s1 = (
+            float(score1_override)
+            if score1_override is not None
+            else next(r.calibrated_score for r in raw_pair if r.reference_name == top1_ref.name)
+        )
+        s2 = (
+            float(score2_override)
+            if score2_override is not None
+            else next(r.calibrated_score for r in raw_pair if r.reference_name == top2_ref.name)
+        )
+    else:
+        vec_m: Literal["cosine", "pearson", "sam"] = (
+            eff_metric if eff_metric in ("cosine", "pearson", "sam") else "cosine"
+        )
+        s1 = (
+            float(score1_override)
+            if score1_override is not None
+            else _score_pair_metric(q_v, r1_v, vec_m) - float(penalty1)
+        )
+        s2 = (
+            float(score2_override)
+            if score2_override is not None
+            else _score_pair_metric(q_v, r2_v, vec_m) - float(penalty2)
+        )
     obs_margin = float(s1 - s2)
 
     n = q_v.size
@@ -237,20 +315,54 @@ def compute_top1_margin_test(
             is_ambiguous=True,
         )
 
-    b_len = min(max(1, block_size), max(1, n // 4))
-    n_blocks = max(1, n - b_len + 1)
-    k_blocks = max(1, math.ceil(n / b_len))
     rng = np.random.default_rng(seed)
-
-    deltas = np.empty(n_boot, dtype=np.float64)
-    for b in range(n_boot):
-        starts = rng.integers(0, n_blocks, size=k_blocks)
-        idx = np.concatenate([np.arange(st, st + b_len) for st in starts])[:n]
-        qb = q_v[idx]
-        deltas[b] = _cos(qb, r1_v[idx]) - _cos(qb, r2_v[idx])
+    if eff_metric == "matcher" and matcher is not None:
+        # Residual block-bootstrap for non-vector matchers (PeakSet / DTW) using matcher's own score
+        scale = float(np.dot(q_v, r1_v) / max(float(np.dot(r1_v, r1_v)), 1e-15))
+        resid = q_v - scale * r1_v
+        base_sig = scale * r1_v
+        n_b = min(n_boot, 60)
+        b_len = min(max(1, block_size), max(1, n // 4))
+        n_blocks = max(1, n - b_len + 1)
+        k_blocks = max(1, math.ceil(n / b_len))
+        deltas = np.empty(n_b, dtype=np.float64)
+        for b in range(n_b):
+            starts = rng.integers(0, n_blocks, size=k_blocks)
+            idx = np.concatenate([np.arange(st, st + b_len) for st in starts])[:n]
+            q_boot_flux = query.flux.copy()
+            q_boot_flux[mask] = base_sig + resid[idx]
+            q_boot = Spectrum(
+                axis=axis,
+                flux=q_boot_flux,
+                axis_unit=query.axis_unit,
+                flux_unit=query.flux_unit,
+                spectral_kind=query.spectral_kind,
+                regime=query.regime,
+                mask=query.mask,
+                name=query.name,
+                processing_history=list(query.processing_history),
+            )
+            res_b = matcher.match(q_boot, [top1_ref, top2_ref])
+            sc1_b = next(r.calibrated_score for r in res_b if r.reference_name == top1_ref.name)
+            sc2_b = next(r.calibrated_score for r in res_b if r.reference_name == top2_ref.name)
+            deltas[b] = sc1_b - sc2_b
+    else:
+        vec_m = eff_metric if eff_metric in ("cosine", "pearson", "sam") else "cosine"
+        b_len = min(max(1, block_size), max(1, n // 4))
+        n_blocks = max(1, n - b_len + 1)
+        k_blocks = max(1, math.ceil(n / b_len))
+        deltas = np.empty(n_boot, dtype=np.float64)
+        for b in range(n_boot):
+            starts = rng.integers(0, n_blocks, size=k_blocks)
+            idx = np.concatenate([np.arange(st, st + b_len) for st in starts])[:n]
+            qb = q_v[idx]
+            deltas[b] = (
+                (_score_pair_metric(qb, r1_v[idx], vec_m) - float(penalty1))
+                - (_score_pair_metric(qb, r2_v[idx], vec_m) - float(penalty2))
+            )
 
     lo, hi = np.percentile(deltas, [2.5, 97.5])
-    p_margin = float((1 + int(np.sum(deltas <= 0.0))) / (1 + n_boot))
+    p_margin = float((1 + int(np.sum(deltas <= 0.0))) / (1 + deltas.size))
     ambiguous = bool(p_margin > alpha or lo <= 0.0)
     return Top1MarginResult(
         top1_name=top1_ref.name,
@@ -607,8 +719,11 @@ def calibrate_match_results(
             broaden1=r1.broadening,
             shift2=r2.shift,
             broaden2=r2.broadening,
+            penalty1=float(r1.details.get("prior_penalty", 0.0)),
+            penalty2=float(r2.details.get("prior_penalty", 0.0)),
             score1_override=r1.calibrated_score,
             score2_override=r2.calibrated_score,
+            matcher=matcher,
             alpha=fdr_alpha,
             seed=seed,
         )
